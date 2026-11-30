@@ -1,0 +1,26 @@
+[package]
+name = "f1t-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+imgui = { version = "=0.12.0", features = ["tables-api", "freetype"] }
+imgui-sys = { version = "=0.12.0", features = ["use-vcpkg"] }
+imgui-winit-support = "=0.13.0"
+imgui-glow-renderer = "=0.13.0"
+winit = { version = "0.30", features = ["rwh_06"] }
+glutin = "0.32"
+glutin-winit = "0.5"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls", "json"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+lto = "thin"
+
+[build-dependencies]
+cc = "1"
