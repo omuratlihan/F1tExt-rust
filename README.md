@@ -18,6 +18,58 @@ On 64-bit Windows, open the repository's **Releases** page and download `f1t-rus
 - **Match history.** Review individual scores and team totals, or find previous matches you shared with a particular player.
 - **Client performance.** Enable low-spec mode and reduce client animations. The app backs up the settings it changes so you can return to your previous settings with **Restore**.
 
+## Screenshots
+
+The Stats preview above shows a sample match history. Expand a tab below to see its controls. All player and match data shown are examples.
+
+<details>
+<summary><strong>Game</strong> &mdash; Lobby and champion select</summary>
+
+**Lobby**
+
+![Lobby controls, role preferences, and invites](docs/game.png)
+
+**Champion select**
+
+![Champion select with a locked opponent and available counter picks](docs/draft.png)
+
+</details>
+
+<details>
+<summary><strong>Profile</strong> &mdash; Status, presence, and profile settings</summary>
+
+![Profile controls for status, presence, rank, and icons](docs/profile.png)
+
+</details>
+
+<details>
+<summary><strong>Info</strong> &mdash; Player lookup</summary>
+
+![Player lookup by Riot ID with a sample rank and client response](docs/info.png)
+
+</details>
+
+<details>
+<summary><strong>Misc</strong> &mdash; Client and account tools</summary>
+
+![Client controls, performance settings, and friend requests](docs/misc.png)
+
+</details>
+
+<details>
+<summary><strong>Settings</strong> &mdash; Window and client preferences</summary>
+
+![Window options, League install path, and settings backups](docs/settings.png)
+
+</details>
+
+<details>
+<summary><strong>Launch</strong> &mdash; Before the client connects</summary>
+
+![Client launcher with language and launch arguments](docs/launch.png)
+
+</details>
+
 ## How it works
 
 F1tExt connects to the running League client through its local HTTPS API (LCU API). The client tells the app whether you are in a lobby, in champion select, or on the post-game screen. F1tExt uses that state to send actions at the appropriate time. For example, if you enable auto-accept, the app waits for a ready check before sending the acceptance request.
