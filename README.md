@@ -4,6 +4,8 @@ A Windows companion app for the League of Legends client, written in Rust. Manag
 
 ![Stats view showing match history and player statistics with sample data](docs/stats-765.png)
 
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 ## Run on Windows
 
 On 64-bit Windows, open the repository's **Releases** page and download `f1t-rust.exe` from the release's **Assets** section. Open the League client, sign in, and double-click the executable. The prebuilt app runs without a Rust or Cargo installation.
@@ -52,3 +54,10 @@ If League is installed in a custom directory, set the installation path in the a
 The interface uses Dear ImGui. [Dear ImGui license](native/imgui/LICENSE.txt)
 
 AI tools assisted with the development of F1tExt and the preparation of this documentation.
+
+## License
+
+Copyright (c) 2026 F1tExt-rust contributors.
+
+This project is licensed under the GNU General
+Public License v3.0. See LICENSE for details.
