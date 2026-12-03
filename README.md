@@ -4,11 +4,15 @@
 
 A Windows companion app for the League of Legends client, written in Rust. Manage your lobby, look up champion matchups during draft, and review match history from one window alongside the client.
 
+**[Download for Windows (64-bit)](https://github.com/omuratlihan/F1tExt-rust/releases/latest/download/f1t-rust.exe)**
+
 ![Stats view showing match history and player statistics with sample data](docs/stats-765.png)
 
 ## Run on Windows
 
-On 64-bit Windows, open the repository's **Releases** page and download `f1t-rust.exe` from the release's **Assets** section. Open the League client, sign in, and double-click the executable. The prebuilt app runs without a Rust or Cargo installation.
+Double-click the downloaded `f1t-rust.exe` to start the app. The prebuilt app runs without a Rust or Cargo installation.
+
+If you only see **Launch** and **Settings**, open the League client and sign in. The other tabs appear once F1tExt connects.
 
 ## Features
 
@@ -111,5 +115,4 @@ AI tools assisted with the development of F1tExt and the preparation of this doc
 
 Copyright (c) 2026 F1tExt-rust contributors.
 
-This project is licensed under the GNU General
-Public License v3.0. See LICENSE for details.
+This project is licensed under the GNU General Public License v3.0. Read the full terms in [LICENSE](LICENSE).
