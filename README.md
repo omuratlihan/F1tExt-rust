@@ -1,10 +1,10 @@
 # F1tExt-rust
 
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 A Windows companion app for the League of Legends client, written in Rust. Manage your lobby, look up champion matchups during draft, and review match history from one window alongside the client.
 
 ![Stats view showing match history and player statistics with sample data](docs/stats-765.png)
-
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 ## Run on Windows
 
