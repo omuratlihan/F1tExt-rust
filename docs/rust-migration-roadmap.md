@@ -77,6 +77,16 @@ verification needs versioned, redacted, read-only sequences spanning ballot,
 vote completion and gameflow, or an authoritative field and ordering contract.
 No live semantics were verified.
 
+**[Phase 1.7A](phase1.7a-window-performance-dpi.md) passed Windows offline acceptance.**
+The continuous redraw path could reuse an expired deadline when a minimized
+window had no client area. Ordinary idle already waited. The correction
+keeps background deadlines independent of rendering and stops an expired
+draft timer after its last frame. Interactive geometry uses logical units
+and the renderer maps them to physical pixels. The report separates native
+125% coverage from synthetic scales on the same display. Both Direct3D 11
+and explicitly selected OpenGL ran locally. Native mixed-monitor moves
+and automatic fallback after initialization failure remain unverified.
+
 | Change | Behavioral evidence |
 | --- | --- |
 | Recover from a failed close save (verified) | Four new regressions passed in both profiles. Windows fixture runs confirmed Retry, Cancel, Escape, repeated close and explicit discard. Invalid bytes survived. Retry after a temporary obstruction saved the edit and retained an unknown field. |
@@ -85,12 +95,11 @@ No live semantics were verified.
 | Validate bot levels (verified offline) | Filter by the selected bot's exact advertised levels and recheck the current lobby and catalog before POST. Missing, empty and invalid metadata grant no support. A stale job cannot reuse a refreshed catalog. |
 | Report capture exclusion accurately (verified offline) | Show startup rejection, missing readback, differing values and failed removal. A user can request removal even if the preference is already unchecked. No background retries. |
 | Honor and postgame review (verified offline) | Recheck provisional evidence against the current game, preserve recorded recipients and stop after an uncertain write. All 123 preceding test names and 16 new regressions passed. The report identifies ten revised test bodies. |
+| Redraw and DPI (verified offline) | All 139 earlier tests and four new tests passed in both profiles. Across three actual minimized continuous samples per build, median process CPU fell from 26.844 seconds per ~30 seconds to below counter resolution. No visible-mode improvement is claimed. |
 
-The next proposed milestone is Phase 1.7, a CPU, DPI and Counter compatibility
-review. Separate Windows measurement from the Counter naming investigation.
-Check Counter slugs against localized examples before adopting a canonical
-ID-to-slug table. Reproduce timed minimize/resume on Windows before changing
-redraw scheduling.
+The next proposed milestone is Phase 1.7B,
+Counter Naming, Localization and Identifier Compatibility. Check Counter
+slugs against localized examples before considering an ID-to-slug table.
 
 **Accept each fix** when the regression fails before the change and passes
 afterward. Run the full locked suite and record any remaining conditional risks

@@ -24,18 +24,19 @@ mod ready;
 mod reports;
 mod stats;
 mod ui;
+mod window_fixture;
+mod window_state;
 mod windows_ops;
 
-use imgui_winit_support::{HiDpiMode, WinitPlatform};
+use imgui_winit_support::WinitPlatform;
 use preferences::CloseAction;
 use stats::{Job, Model, Service};
 use std::{
-    num::NonZeroU32,
     sync::mpsc,
     time::{Duration, Instant},
 };
 use winit::{
-    dpi::PhysicalSize,
+    dpi::{LogicalSize, PhysicalSize, Size},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
     window::Window,
@@ -387,6 +388,7 @@ fn counter_probe() -> lcu::Result<()> {
 
 enum WindowMode {
     Normal,
+    WindowTest { active: bool },
     Smoke,
     PreferencesTest,
     PatchTest,
@@ -428,14 +430,29 @@ fn run_window(
     };
     let loop_ = EventLoop::<Update>::with_user_event().build()?;
     let proxy = loop_.create_proxy();
+    let mut window_test =
+        matches!(mode, WindowMode::WindowTest { .. }).then(window_fixture::Fixture::default);
+    let _offline_worker = matches!(mode, WindowMode::WindowTest { active: true })
+        .then(|| window_fixture::Worker::start(proxy.clone()));
+    // Earlier offline fixtures use fixed physical pixels for captures and clicks.
+    let native_dpi = live || smoke || window_test.is_some();
+    let initial = if capture.is_some() || bot_test || window_test.is_some() {
+        [765, 560]
+    } else {
+        prefs.window_size
+    };
     let attributes = Window::default_attributes()
         .with_title(APP_NAME)
-        .with_inner_size(if capture.is_some() || bot_test {
-            PhysicalSize::new(765, 560)
+        .with_inner_size(if native_dpi {
+            Size::from(LogicalSize::<u32>::from(initial))
         } else {
-            PhysicalSize::from(prefs.window_size)
+            Size::from(PhysicalSize::<u32>::from(initial))
         })
-        .with_min_inner_size(PhysicalSize::<u32>::from(preferences::MIN_WINDOW))
+        .with_min_inner_size(if live || smoke {
+            Size::from(LogicalSize::<u32>::from(preferences::MIN_WINDOW))
+        } else {
+            Size::from(PhysicalSize::<u32>::from(preferences::MIN_WINDOW))
+        })
         .with_theme(Some(winit::window::Theme::Light))
         .with_visible(false);
     let mut graphics = graphics::Graphics::new(&loop_, attributes, opengl, font_cache)?;
@@ -444,7 +461,19 @@ fn run_window(
         println!("Renderer: {}", renderer.name());
     }
     let mut platform = WinitPlatform::new(imgui);
-    platform.attach_window(imgui.io_mut(), window, HiDpiMode::Locked(1.0));
+    let mut cursor = None;
+    let mut surface = window.inner_size();
+    window_state::attach(
+        &mut platform,
+        imgui.io_mut(),
+        window,
+        if native_dpi {
+            window.scale_factor()
+        } else {
+            1.
+        },
+        cursor,
+    );
 
     let (tx, rx) = mpsc::sync_channel::<(u64, Job)>(1);
     let (patch_tx, patch_rx) = mpsc::sync_channel::<patch::Query>(1);
@@ -833,17 +862,49 @@ fn run_window(
         }
         let mut close_action = None;
         let (renderer, imgui, window) = graphics.parts();
-        if let Event::WindowEvent {
-            window_id,
-            event: WindowEvent::Destroyed,
-        } = &event
-        {
-            if *window_id == window.id() {
-                view.capture.invalidate();
-                target.exit();
+        let mut new_scale = None;
+        if let Event::WindowEvent { window_id, event } = &event {
+            if *window_id != window.id() {
+                return;
             }
+            match event {
+                WindowEvent::Destroyed => {
+                    view.capture.invalidate();
+                    target.exit();
+                    return;
+                }
+                // Retain the physical point across leave/focus changes. winit
+                // suppresses a same-pixel move even on re-entry.
+                WindowEvent::CursorMoved { position, .. } => cursor = Some(*position),
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } if native_dpi => {
+                    new_scale = Some(*scale_factor);
+                }
+                _ => {}
+            }
+        }
+        if let Some(test) = &mut window_test
+            && test.event(&event, window, &mut model.draft.deadline)
+        {
+            view.game_visible = true;
+            new_scale = test.scale.take();
+            if new_scale.is_none() {
+                return;
+            }
+        }
+        if let Some(scale) = new_scale {
+            window_state::attach(&mut platform, imgui.io_mut(), window, scale, cursor);
+            settle_frames = 2;
+            window.request_redraw();
             return;
         }
+        let drawable = || {
+            let size = if window_test.as_ref().is_some_and(|test| test.zero) {
+                PhysicalSize::new(0, 0)
+            } else {
+                window.inner_size()
+            };
+            window_state::drawable(size, window.is_minimized(), window.is_visible())
+        };
         platform.handle_event(imgui.io_mut(), window, &event);
         match event {
             Event::UserEvent(update) => {
@@ -1131,20 +1192,13 @@ fn run_window(
                 ..
             } => {
                 settle_frames = settle_frames.max(2);
-                if let (Some(w), Some(h)) =
-                    (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+                if remember_preferences
+                    && !window.is_maximized()
+                    && drawable().is_some()
+                    && size == window.inner_size()
                 {
-                    if let Err(error) = renderer.resize(w, h) {
-                        eprintln!("{error}");
-                        passed.set(false);
-                        target.exit();
-                        return;
-                    }
-                    let next_size = [size.width, size.height];
-                    if remember_preferences
-                        && !window.is_maximized()
-                        && view.prefs.window_size != next_size
-                    {
+                    let next_size = window_state::saved_size(size, platform.hidpi_factor());
+                    if view.prefs.window_size != next_size {
                         view.prefs.window_size = next_size;
                         view.saves.schedule(Instant::now());
                     }
@@ -1155,10 +1209,23 @@ fn run_window(
                 event: WindowEvent::RedrawRequested,
                 ..
             } => {
-                let size = window.inner_size();
-                if size.width == 0 || size.height == 0 {
+                let Some((width, height)) = drawable() else {
                     return;
+                };
+                // Coalesce WM_SIZE notifications and resize only for the actual
+                // drawable client area, including the first frame after restore.
+                let size = PhysicalSize::new(width.get(), height.get());
+                if surface != size {
+                    if let Err(error) = renderer.resize(width, height) {
+                        eprintln!("{error}");
+                        passed.set(false);
+                        target.exit();
+                        return;
+                    }
+                    surface = size;
                 }
+                imgui.io_mut().display_size =
+                    window_state::logical_size(size, platform.hidpi_factor());
                 imgui
                     .io_mut()
                     .update_delta_time(frame_time.elapsed().min(Duration::from_millis(100)));
@@ -1172,6 +1239,9 @@ fn run_window(
                 if view.saves.pending() {
                     close_action =
                         ui::save_failure(ui, &view.saves.error, std::mem::take(&mut open_recovery));
+                } else if let Some(test) = &mut window_test {
+                    test.draw(ui, &view.local_status);
+                    passed.set(true);
                 } else if capture_fixture.is_some() {
                     view.capture_fixture(ui);
                     passed.set(true);
@@ -1280,10 +1350,6 @@ fn run_window(
                         view.saves.schedule(Instant::now());
                     }
                 }
-                if std::mem::take(&mut view.reset_window) {
-                    let _ = window
-                        .request_inner_size(PhysicalSize::<u32>::from(preferences::DEFAULT_WINDOW));
-                }
                 if (live || capture_fixture.is_some())
                     && !view.saves.pending()
                     && let Some(enabled) = view.capture.pending.take()
@@ -1346,6 +1412,13 @@ fn run_window(
                     return;
                 }
                 frame_count += 1;
+                if std::mem::take(&mut view.reset_window) {
+                    let _ = window
+                        .request_inner_size(LogicalSize::<u32>::from(preferences::DEFAULT_WINDOW));
+                }
+                if let Some(test) = &mut window_test {
+                    test.presented(imgui.io());
+                }
                 let settling = settle_frames > 0;
                 if settling {
                     settle_frames -= 1;
@@ -1437,41 +1510,38 @@ fn run_window(
                     );
                     passed.set(smoke_idle_until.is_some() && frame_count > 0);
                     target.exit();
-                } else if continuous {
-                    let next = frame_time + Duration::from_micros(16_667);
-                    if Instant::now() >= next {
-                        window.request_redraw();
-                    }
-                    target.set_control_flow(ControlFlow::WaitUntil(next));
-                } else if caret || (view.game_visible && model.draft.deadline.is_some()) {
-                    let next = frame_time + Duration::from_millis(125);
-                    if Instant::now() >= next {
-                        window.request_redraw();
-                    }
-                    target.set_control_flow(ControlFlow::WaitUntil(next));
-                } else if smoke {
-                    target.set_control_flow(ControlFlow::WaitUntil(
-                        smoke_idle_until.unwrap_or(launched + Duration::from_secs(25)),
-                    ));
-                } else {
-                    target.set_control_flow(ControlFlow::Wait);
+                    // winit's Windows loop waits once after AboutToWait.
+                    target.set_control_flow(ControlFlow::Poll);
+                    return;
                 }
                 let report_due = pending_report
                     .as_ref()
                     .filter(|pending| !pending.in_flight && loading.is_none())
                     .map(|pending| pending.due);
-                for due in [view.saves.deadline(), view.patch.deadline(), report_due]
-                    .into_iter()
-                    .flatten()
-                {
-                    let earlier = match target.control_flow() {
-                        ControlFlow::Wait => true,
-                        ControlFlow::WaitUntil(other) => due < other,
-                        ControlFlow::Poll => false,
-                    };
-                    if earlier {
-                        target.set_control_flow(ControlFlow::WaitUntil(due));
-                    }
+                let render = window_state::render_deadline(
+                    frame_time,
+                    continuous,
+                    caret,
+                    model.draft.deadline.filter(|_| view.game_visible),
+                );
+                let smoke_due =
+                    smoke.then(|| smoke_idle_until.unwrap_or(launched + Duration::from_secs(25)));
+                let patch_due = view
+                    .patch
+                    .deadline()
+                    .filter(|_| (client_worker || patch_test) && model.connected);
+                let (redraw, flow) = window_state::schedule(
+                    Instant::now(),
+                    render,
+                    || drawable().is_some(),
+                    [view.saves.deadline(), patch_due, report_due, smoke_due],
+                );
+                if redraw {
+                    window.request_redraw();
+                }
+                target.set_control_flow(flow);
+                if let Some(test) = &mut window_test {
+                    test.waiting(target.control_flow());
                 }
             }
             _ => {}
@@ -1530,7 +1600,26 @@ fn main() {
             }
         }
     }
-    let result = if args.iter().any(|arg| arg == "--capture-state-test") {
+    let result = if args.iter().any(|arg| arg == "--window-test") {
+        if let [flag, case] = args.as_slice()
+            && flag == "--window-test"
+            && matches!(case.as_str(), "idle" | "active" | "continuous" | "opengl")
+        {
+            run_window(
+                WindowMode::WindowTest {
+                    active: case == "active",
+                },
+                case == "continuous",
+                None,
+                false,
+                false,
+                case == "opengl",
+                false,
+            )
+        } else {
+            Err("Use --window-test idle|active|continuous|opengl".into())
+        }
+    } else if args.iter().any(|arg| arg == "--capture-state-test") {
         if let [flag, name] = args.as_slice()
             && flag == "--capture-state-test"
             && let Some(case) = capture::Fixture::parse(name)
