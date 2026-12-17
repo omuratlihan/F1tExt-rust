@@ -114,7 +114,6 @@ pub struct Model {
     pub inspected_notice: &'static str,
     pub builds: crate::builds::Lists,
     pub controls: crate::controls::Panel,
-    pub bots: Vec<crate::private_room::Bot>,
     pub game: crate::game::Panel,
     pub draft: crate::champ_select::Panel,
     pub reports: crate::reports::Model,
@@ -141,7 +140,7 @@ pub enum Job {
     Control(crate::controls::Action),
     CreateRoom(RoomMode),
     LoadBots,
-    AddBot(u64, String, bool),
+    AddBot(crate::private_room::AddBot),
     Game(crate::game::Action),
     Draft(crate::champ_select::Action),
     Scout,
@@ -826,6 +825,9 @@ impl Service {
             Job::Control(action) => crate::controls::run(lcu, g, &mut self.model.controls, action)?,
             Job::Game(action) => crate::game::run(lcu, g, &mut self.model.game, action)?,
             Job::Draft(action) => {
+                if matches!(action, crate::champ_select::Action::Dodge(_)) {
+                    self.model.game.bots = Default::default();
+                }
                 self.model.game.notice = crate::champ_select::run(
                     lcu,
                     g,
@@ -842,26 +844,46 @@ impl Service {
             Job::MultiSearch(site) => {
                 self.model.game.notice = crate::champ_select::multi_search(lcu, g, site)?;
             }
-            Job::CreateRoom(mode) => {
-                Room::create(lcu, g, mode, false)?;
+            Job::CreateRoom(_) | Job::LoadBots => {
+                self.model.game.notice.clear();
+                self.model.game.bots = Default::default();
+                let room = if let Job::CreateRoom(mode) = job {
+                    Some(Room::create(lcu, g, mode, false)?)
+                } else {
+                    None
+                };
                 self.load_champions(lcu);
-                self.model.bots =
-                    crate::private_room::bots(lcu, g, &self.names).unwrap_or_default();
-            }
-            Job::LoadBots => {
-                self.load_champions(lcu);
-                self.model.bots = crate::private_room::bots(lcu, g, &self.names)?;
-            }
-            Job::AddBot(id, level, red) => {
-                if !self
-                    .model
+                self.model
+                    .game
                     .bots
-                    .iter()
-                    .any(|bot| bot.id == id && bot.supports(&level))
-                {
-                    return Err("Select a supported bot and difficulty".into());
-                }
-                Room::current(lcu, g)?.bot(lcu, id, &level, red)?;
+                    .load(g, &self.names, room.as_ref(), &mut |method, path, body| {
+                        lcu.request(g, method, path, body)
+                    })
+                    .map_err(|error| {
+                        if room.is_some() {
+                            format!("Room created. Could not load bots. {error}")
+                        } else {
+                            format!("Load bots failed. {error}")
+                        }
+                    })?;
+            }
+            Job::AddBot(choice) => {
+                self.model.game.notice.clear();
+                self.model.game.bots.submit(
+                    g,
+                    &self.names,
+                    choice,
+                    &mut |method, path, body| {
+                        if self
+                            .closing
+                            .as_ref()
+                            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            return Err("Application closing".into());
+                        }
+                        lcu.request(g, method, path, body)
+                    },
+                )?;
                 self.model.game.notice = "Bot added".into();
             }
             Job::History => {

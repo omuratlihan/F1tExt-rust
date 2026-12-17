@@ -389,6 +389,7 @@ enum WindowMode {
     Smoke,
     PreferencesTest,
     PatchTest,
+    BotTest,
     AutomationTest(String),
 }
 
@@ -405,9 +406,11 @@ fn run_window(
     let smoke = matches!(mode, WindowMode::Smoke);
     let offline = matches!(mode, WindowMode::PreferencesTest);
     let patch_test = matches!(mode, WindowMode::PatchTest);
-    let remember_preferences = !smoke && capture.is_none() && !patch_test;
+    let bot_test = matches!(mode, WindowMode::BotTest);
+    let mut bot_fixture = bot_test.then(private_room::fixture::Fixture::default);
+    let remember_preferences = !smoke && capture.is_none() && !patch_test && !bot_test;
     let live = remember_preferences && !offline;
-    let client_worker = capture.is_none() && !offline && !patch_test;
+    let client_worker = capture.is_none() && !offline && !patch_test && !bot_test;
     let (prefs, preferences_error) = if remember_preferences {
         match preferences::Preferences::try_load() {
             Ok(prefs) => (prefs, String::new()),
@@ -420,7 +423,7 @@ fn run_window(
     let proxy = loop_.create_proxy();
     let attributes = Window::default_attributes()
         .with_title(APP_NAME)
-        .with_inner_size(if capture.is_some() {
+        .with_inner_size(if capture.is_some() || bot_test {
             PhysicalSize::new(765, 560)
         } else {
             PhysicalSize::from(prefs.window_size)
@@ -605,10 +608,13 @@ fn run_window(
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if connected && poll_game.load(std::sync::atomic::Ordering::Relaxed) {
                             let generation = stats.model.generation;
-                            if let Some(draft) = stats.refresh_draft(&mut lcu)
-                                && proxy.send_event(Update::Draft(generation, draft)).is_err()
-                            {
-                                break;
+                            if let Some(draft) = stats.refresh_draft(&mut lcu) {
+                                if draft.phase != "Lobby" {
+                                    stats.model.game.bots = Default::default();
+                                }
+                                if proxy.send_event(Update::Draft(generation, draft)).is_err() {
+                                    break;
+                                }
                             }
                             if matches!(
                                 stats.model.draft.phase.as_str(),
@@ -801,13 +807,21 @@ fn run_window(
                     {
                         return;
                     }
-                    Update::Session(next, status) => (next, status),
+                    Update::Session(next, status) => {
+                        if loading.is_none() {
+                            view.bot_selection.foreground = false;
+                        }
+                        (next, status)
+                    }
                     Update::Completed(next, status) => {
                         loading = None;
                         (next, status)
                     }
                     Update::Draft(generation, draft) => {
                         if model.generation == generation {
+                            if draft.phase != "Lobby" {
+                                model.game.bots = Default::default();
+                            }
                             if draft.phase != "ChampSelect" || draft.game != model.draft.game {
                                 view.clear_counter();
                                 view.bench_status.clear();
@@ -1088,6 +1102,10 @@ fn run_window(
                 if view.saves.pending() {
                     close_action =
                         ui::save_failure(ui, &view.saves.error, std::mem::take(&mut open_recovery));
+                } else if let Some(fixture) = &mut bot_fixture {
+                    fixture.draw(ui, &mut view.bot_selection);
+                    // The interactive harness separately verifies actions and POST counts.
+                    passed.set(true);
                 } else if offline {
                     // No client controls or jobs are reachable in the isolated fixture.
                     ui.window("Offline preferences test")
@@ -1105,13 +1123,20 @@ fn run_window(
                     patch_test,
                 ) {
                     let background = matches!(&job, Job::CounterPickable(..));
+                    let bot_job =
+                        matches!(&job, Job::AddBot(_) | Job::LoadBots | Job::CreateRoom(_));
                     let label = job.label();
                     if tx.try_send((model.generation, job)).is_ok() {
                         if !background {
+                            view.bot_selection.foreground = bot_job;
                             loading = Some(label);
                         } else {
                             view.counter_pickable_needed = false;
                         }
+                        window.request_redraw();
+                    } else if bot_job {
+                        view.bot_selection.foreground = true;
+                        error = "Bot request not queued. Check the connection and retry.".into();
                         window.request_redraw();
                     }
                 }
@@ -1425,7 +1450,13 @@ fn main() {
             }
         }
     }
-    let result = if args.iter().any(|arg| arg == "--capture-automation") {
+    let result = if args.iter().any(|arg| arg == "--bot-test") {
+        if args.len() != 1 {
+            Err("Run --bot-test alone".into())
+        } else {
+            run_window(WindowMode::BotTest, false, None, false, false, false, false)
+        }
+    } else if args.iter().any(|arg| arg == "--capture-automation") {
         if args.len() != 3 || args[0] != "--capture-automation" || !args[2].ends_with(".ppm") {
             Err("Use --capture-automation CASE output.ppm".into())
         } else {

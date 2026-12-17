@@ -3,7 +3,7 @@ use crate::controls::Action;
 use crate::game::{Action as Lobby, POSITIONS};
 use crate::palette;
 use crate::preferences::{CloseAction, SaveState};
-use crate::private_room::RoomMode;
+use crate::private_room::{Bot, Bots, RoomMode};
 use crate::stats::{self, Job, Model};
 use imgui::{StyleColor, TableFlags as T, Ui, WindowFlags};
 
@@ -197,6 +197,102 @@ fn right_align(ui: &Ui, width: f32) {
     ui.set_cursor_pos([x + (ui.content_region_avail()[0] - width).max(0.), y]);
 }
 
+#[derive(Default)]
+pub struct BotSelection {
+    id: u64,
+    level: Option<&'static str>,
+    team: usize,
+    pub foreground: bool,
+}
+
+impl BotSelection {
+    // Never transfer a list index to another bot or a refreshed catalog.
+    fn reconcile<'a>(&mut self, bots: &'a Bots) -> Option<&'a Bot> {
+        let bot = bots.find(self.id);
+        if bot.is_none() {
+            self.id = 0;
+        }
+        self.level = self
+            .level
+            .filter(|level| bot.is_some_and(|b| b.supports(level)));
+        bot
+    }
+
+    pub fn draw(&mut self, ui: &Ui, bots: &Bots, loading: Option<&str>) -> Option<Job> {
+        let _scope = ui.push_id("private-room-bots");
+        let loading_bots = self.foreground && loading.is_some();
+        let selected = self.reconcile(bots);
+        let mut job = None;
+        let preview = if loading_bots {
+            "Loading bots..."
+        } else if !bots.loaded() {
+            "Bot"
+        } else if bots.entries().is_empty() {
+            "No bots"
+        } else {
+            selected.map_or("Choose bot", |bot| &bot.name)
+        };
+        {
+            let _disabled = ui.begin_disabled(bots.entries().is_empty());
+            if let Some(_combo) = ui.begin_combo("##availableBots", preview) {
+                for bot in bots.entries() {
+                    let _id = ui.push_id_usize(bot.id as usize);
+                    if ui
+                        .selectable_config(&bot.name)
+                        .selected(bot.id == self.id)
+                        .build()
+                    {
+                        self.id = bot.id;
+                    }
+                }
+            }
+        }
+        ui.same_line();
+        if ui.button(if bots.loaded() { "Reload" } else { "Load" }) {
+            job = Some(Job::LoadBots);
+        }
+        let selected = self.reconcile(bots);
+        let choices = selected.map_or(&[][..], Bot::choices);
+        {
+            let _disabled = ui.begin_disabled(choices.is_empty());
+            let prompt = selected.map_or("Difficulty", Bot::prompt);
+            let preview = if loading_bots {
+                "Checking levels..."
+            } else {
+                self.level.unwrap_or(prompt)
+            };
+            ui.set_next_item_width(-1.);
+            if let Some(_combo) = ui.begin_combo("##botDifficulty", preview) {
+                for &level in choices {
+                    if ui
+                        .selectable_config(level)
+                        .selected(Some(level) == self.level)
+                        .build()
+                    {
+                        self.level = Some(level);
+                    }
+                }
+            }
+        }
+        let choice = self
+            .level
+            .and_then(|level| bots.choice(self.id, level, self.team == 1));
+        {
+            let _disabled = ui.begin_disabled(choice.is_none());
+            if ui.button("Add bot")
+                && let Some(choice) = choice
+            {
+                job = Some(Job::AddBot(choice));
+            }
+        }
+        ui.same_line();
+        ui.radio_button("Blue", &mut self.team, 0);
+        ui.same_line();
+        ui.radio_button("Red", &mut self.team, 1);
+        job
+    }
+}
+
 fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str) -> Option<Job> {
     let mut job = None;
     let width = ui.io().display_size[0] + 15.;
@@ -264,54 +360,15 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
             job = Some(Job::Game(Lobby::Create(view.queue, view.prefs.roles)));
         }
     }
-    let selected_bot = m
-        .bots
-        .iter()
-        .find(|bot| bot.id == view.bot_id)
-        .or_else(|| m.bots.first());
-    if let Some(_combo) = ui.begin_combo(
-        "##availableBots",
-        selected_bot.map_or("Bot", |bot| &bot.name),
-    ) {
-        if m.bots.is_empty()
-            && view
-                .bots_requested
-                .is_none_or(|time| time.elapsed().as_secs() >= 3)
-        {
-            view.bots_requested = Some(std::time::Instant::now());
-            job = Some(Job::LoadBots);
-        }
-        for bot in &m.bots {
-            let _id = ui.push_id_usize(bot.id as usize);
-            if ui
-                .selectable_config(&bot.name)
-                .selected(selected_bot.is_some_and(|selected| selected.id == bot.id))
-                .build()
-            {
-                view.bot_id = bot.id;
-                view.bot_level = 0;
-            }
-        }
+    if let Some(bot_job) = view.bot_selection.draw(ui, &m.game.bots, loading) {
+        job = Some(bot_job);
     }
-    ui.combo_simple_string(
-        "##botDifficulty",
-        &mut view.bot_level,
-        &crate::private_room::BOT_DIFFICULTIES,
-    );
-    let difficulty = crate::private_room::BOT_DIFFICULTIES[view.bot_level];
-    {
-        let _disabled = ui.begin_disabled(selected_bot.is_none());
-        if ui.button("Add bot")
-            && let Some(bot) = selected_bot
-        {
-            job = Some(Job::AddBot(bot.id, difficulty.into(), view.bot_team == 1));
-        }
-    }
-    ui.same_line();
-    ui.radio_button("Blue", &mut view.bot_team, 0);
-    ui.same_line();
-    ui.radio_button("Red", &mut view.bot_team, 1);
     ui.columns(1, "##modes_end", false);
+    let bot_error = view.bot_selection.foreground && !error.is_empty();
+    if bot_error && loading.is_none() {
+        let _color = ui.push_style_color(StyleColor::Text, palette::STATUS_ERROR);
+        ui.text_wrapped(error);
+    }
     ui.separator();
     ui.set_next_item_width((width / 7.).floor());
     let first = ui.combo_simple_string("##firstRole", &mut view.prefs.roles[0], &POSITIONS);
@@ -512,8 +569,12 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
         ui.text_disabled(loading);
     }
     let mut output = [
-        error,
-        m.game.notice.as_str(),
+        if bot_error { "" } else { error },
+        if bot_error {
+            ""
+        } else {
+            m.game.notice.as_str()
+        },
         view.honor_status.as_str(),
         view.postgame_status.as_str(),
     ]
@@ -1424,12 +1485,9 @@ pub struct View {
     pub bench_status: String,
     pub automation: crate::automation::Monitor,
     queue: u64,
-    bot_id: u64,
-    bots_requested: Option<std::time::Instant>,
+    pub bot_selection: BotSelection,
     modes_requested: bool,
     champion_pick_ui: [ChampionPicker; 2],
-    bot_level: usize,
-    bot_team: usize,
     set_selection: std::collections::HashSet<String>,
     rune_selection: std::collections::HashSet<u64>,
     delete_pending: Option<crate::builds::Action>,
@@ -3264,6 +3322,57 @@ mod tests {
     use crate::lcu::{Lcu, MockRequest};
     use serde_json::json;
     use std::{sync::mpsc, time::Instant};
+
+    #[test]
+    fn bot_selection_preserves_the_token_only_while_it_remains_supported() {
+        let mut bots = Bots::default();
+        let load = |bots: &mut Bots, levels| {
+            bots.load(1, &Default::default(), None, &mut |method, path, _| {
+                assert_eq!(method, reqwest::Method::GET);
+                Ok(match path {
+                    "/lol-lobby/v2/lobby" => {
+                        json!({"gameConfig":{"isCustom":true,"customLobbyName":"Fixture"}})
+                    }
+                    "/lol-gameflow/v1/gameflow-phase" => json!("Lobby"),
+                    "/lol-lobby/v2/lobby/custom/available-bots" => json!([
+                        {"id":1,"botDifficulties":["EASY","MEDIUM"]},
+                        {"id":2,"botDifficulties":levels},
+                        {"id":3,"botDifficulties":[]}
+                    ]),
+                    _ => panic!("unexpected bot read"),
+                })
+            })
+            .unwrap();
+        };
+        load(&mut bots, json!(["MEDIUM", "HARD"]));
+        let mut selection = BotSelection {
+            id: 1,
+            level: Some("MEDIUM"),
+            team: 1,
+            ..Default::default()
+        };
+        selection.reconcile(&bots);
+        selection.id = 2;
+        selection.reconcile(&bots);
+        assert_eq!(selection.level, Some("MEDIUM"));
+        load(&mut bots, json!(["HARD", "MEDIUM"]));
+        selection.reconcile(&bots);
+        assert_eq!(selection.level, Some("MEDIUM"));
+        load(&mut bots, json!(["HARD"]));
+        selection.reconcile(&bots);
+        assert_eq!(selection.level, None);
+        selection.level = Some("HARD");
+        selection.id = 1;
+        selection.reconcile(&bots);
+        assert_eq!(selection.level, None);
+        selection.id = 3;
+        assert!(selection.reconcile(&bots).unwrap().choices().is_empty());
+        assert!(selection.reconcile(&Bots::default()).is_none());
+        assert_eq!(
+            (selection.id, selection.level, selection.team),
+            (0, None, 1)
+        );
+    }
 
     fn get(endpoint: &'static str, result: crate::lcu::Result<serde_json::Value>) -> MockRequest {
         MockRequest {

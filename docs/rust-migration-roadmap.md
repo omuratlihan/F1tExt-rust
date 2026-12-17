@@ -47,14 +47,22 @@ Debug and release each passed 90 previous tests and 14 new regressions.
 Nine offline Direct3D 11 captures covered distinct automation outcomes,
 including a lost response and an obsolete rejection. The Stats layout,
 preferences recovery and patch recovery checks passed again.
-The next focused change is server-advertised bot difficulty validation.
+The verified files were checkpointed locally at
+`92fde186002706ab1af645585d83d87442123328`.
+
+**[Phase 1.4](phase1.4-bot-difficulty-validation.md) passed locally on the working tree.**
+Both profiles passed 104 previous tests and ten new regressions.
+An isolated Direct3D 11 window exercised the bot controls. One valid click
+produced one simulated POST. Invalid levels and obsolete lobbies produced
+none. Stats, preferences, patch recovery and all nine automation checks
+passed again. The next focused change is capture exclusion startup feedback.
 
 | Change | Behavioral evidence |
 | --- | --- |
 | Recover from a failed close save (verified) | Four new regressions passed in both profiles. Windows fixture runs confirmed Retry, Cancel, Escape, repeated close and explicit discard. Invalid bytes survived. Retry after a temporary obstruction saved the edit and retained an unknown field. |
 | Load player and patch independently (verified) | A failed patch read retained the player and statistics. Both timed and manual retries recovered the selected matchup in the same session. Controlled late replies could not overwrite newer metadata or results. |
 | Surface automation outcomes (verified offline) | Distinguish HTTP acknowledgement from observed effect and unknown outcome. Keep accept, immediate and late pick/ban, swap, bench and chat receipts scoped to the operation. Reject stale updates. A simulated lost reply did not repeat the same write. Later configured chat slots remained eligible. |
-| Validate bot levels | Use the advertised set in the UI and `Job::AddBot`. Verify supported, rejected, missing and explicitly empty lists. Send no POST for unsupported levels. Restrict any justified legacy fallback to omitted metadata. |
+| Validate bot levels (verified offline) | Filter by the selected bot's exact advertised levels and recheck the current lobby and catalog before POST. Missing, empty and invalid metadata grant no support. A stale job cannot reuse a refreshed catalog. |
 | Report capture exclusion accurately | Keep the desired preference separate from the result for this window. Simulate Win32 rejection at startup and a successful retry. Show the failure and never indicate protection before success. |
 
 Before changing Honor, establish how the protocol distinguishes a provisional

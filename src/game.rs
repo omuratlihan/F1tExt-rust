@@ -23,6 +23,7 @@ pub const POSITIONS: [&str; 7] = [
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Panel {
+    pub bots: crate::private_room::Bots,
     pub queues: Vec<(u64, String)>,
     pub friends: Vec<Friend>,
     pub received: Vec<Invite>,
@@ -117,11 +118,13 @@ fn riot_id(entry: &Value) -> String {
     }
 }
 
-fn optional_lobby(lcu: &mut Lcu, generation: u64) -> Result<Value> {
-    match lcu.get(generation, LOBBY) {
+fn optional_lobby(lcu: &mut Lcu, generation: u64, panel: &mut Panel) -> Result<Value> {
+    let result = match lcu.get(generation, LOBBY) {
         Err(error) if error == "Client returned HTTP 404" => Ok(Value::Null),
         other => other,
-    }
+    };
+    panel.bots.observe(result.as_ref().unwrap_or(&Value::Null));
+    result
 }
 
 fn in_lobby(lobby: &Value, puuid: &str) -> bool {
@@ -161,7 +164,7 @@ pub(crate) fn resolve_name(lcu: &mut Lcu, generation: u64, puuid: &str) -> Optio
 }
 
 pub fn refresh_invites(lcu: &mut Lcu, generation: u64, panel: &mut Panel) -> Result<()> {
-    let lobby = optional_lobby(lcu, generation)?;
+    let lobby = optional_lobby(lcu, generation, panel)?;
     let response = lcu.get(generation, "/lol-chat/v1/friends").ok();
     let mut friends: Vec<_> = if let Some(friends) = response.as_ref().and_then(Value::as_array) {
         friends
@@ -302,6 +305,12 @@ pub fn refresh_invites(lcu: &mut Lcu, generation: u64, panel: &mut Panel) -> Res
 }
 
 pub fn run(lcu: &mut Lcu, g: u64, panel: &mut Panel, action: Action) -> Result<()> {
+    if matches!(
+        action,
+        Action::Create(..) | Action::Close | Action::Search(_) | Action::Answer(_, true)
+    ) {
+        panel.bots = Default::default();
+    }
     panel.notice = match action {
         Action::Queues => {
             panel.queues = queues(lcu, g)?;
@@ -386,7 +395,7 @@ pub fn run(lcu: &mut Lcu, g: u64, panel: &mut Panel, action: Action) -> Result<(
             String::new()
         }
         Action::Invite(ids) => {
-            let lobby = optional_lobby(lcu, g)?;
+            let lobby = optional_lobby(lcu, g, panel)?;
             if lobby.is_null() {
                 return Err("Create a lobby before inviting friends".into());
             }
