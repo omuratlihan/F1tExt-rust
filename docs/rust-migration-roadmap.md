@@ -63,8 +63,19 @@ Settings separates the Windows capture preference, the result of the last
 request and the value Windows returned for this window. Both profiles passed
 the 114 prior tests and nine new regressions. Five isolated Settings cases
 used simulated responses. A read-only Windows check observed the untouched
-window. Capture effectiveness remains untested. The next focused milestone
-is Phase 1.6, a review of the Honor and postgame protocol.
+window. Capture effectiveness remains untested. The verified files were
+checkpointed locally at `3821ce2184c44e4302204b5928af6a6a9b04aa29`.
+
+**[Phase 1.6](phase1.6-honor-postgame-protocol-review.md) reached REVIEW COMPLETE.**
+The Windows offline review corrected premature Auto lobby decisions,
+ambiguous POST retries and stale ownership or feedback. The regression
+fixture supplies a zero pool and empty lists before a populated ballot.
+None of the reviewed sources establishes when that shape is final.
+Both modes keep waiting without stronger evidence. A game that stays empty
+can therefore wait until the client leaves postgame. Optional future
+verification needs versioned, redacted, read-only sequences spanning ballot,
+vote completion and gameflow, or an authoritative field and ordering contract.
+No live semantics were verified.
 
 | Change | Behavioral evidence |
 | --- | --- |
@@ -73,11 +84,10 @@ is Phase 1.6, a review of the Honor and postgame protocol.
 | Surface automation outcomes (verified offline) | Distinguish HTTP acknowledgement from observed effect and unknown outcome. Keep accept, immediate and late pick/ban, swap, bench and chat receipts scoped to the operation. Reject stale updates. A simulated lost reply did not repeat the same write. Later configured chat slots remained eligible. |
 | Validate bot levels (verified offline) | Filter by the selected bot's exact advertised levels and recheck the current lobby and catalog before POST. Missing, empty and invalid metadata grant no support. A stale job cannot reuse a refreshed catalog. |
 | Report capture exclusion accurately (verified offline) | Show startup rejection, missing readback, differing values and failed removal. A user can request removal even if the preference is already unchecked. No background retries. |
+| Honor and postgame review (verified offline) | Recheck provisional evidence against the current game, preserve recorded recipients and stop after an uncertain write. All 123 preceding test names and 16 new regressions passed. The report identifies ten revised test bodies. |
 
-Before changing Honor, establish how the protocol distinguishes a provisional
-empty ballot from a terminal zero-vote game. Preserve the test where allies
-appear later. For a known terminal ballot, verify that no vote is sent and
-Auto lobby can proceed only for the matching game.
+The next proposed milestone is Phase 1.7, a CPU, DPI and Counter compatibility
+review. Separate Windows measurement from the Counter naming investigation.
 Check Counter slugs against localized examples before adopting a canonical
 ID-to-slug table. Reproduce timed minimize/resume on Windows before changing
 redraw scheduling.

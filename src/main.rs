@@ -54,10 +54,10 @@ enum Update {
         minimap: Option<f32>,
         champions: std::sync::Arc<[(u64, String)]>,
     },
-    Honor(String),
+    Honor(u64, String),
     Bench(champ_select::BenchChoice, String),
     Automation(Option<automation::Update>),
-    Postgame(postgame::Update),
+    Postgame(u64, u64, postgame::Update),
     ReportData {
         generation: u64,
         game_id: u64,
@@ -483,15 +483,15 @@ fn run_window(
         std::thread::spawn(move || {
             ready::run(
                 ready_rx,
-                |status| {
-                    let _ = honor_events.send_event(Update::Honor(status));
+                |revision, status| {
+                    let _ = honor_events.send_event(Update::Honor(revision, status));
                 },
                 |choice, status| {
                     let _ = honor_events.send_event(Update::Bench(choice, status));
                 },
                 |update| honor_events.send_event(Update::Automation(update)).is_ok(),
-                |update| {
-                    let _ = honor_events.send_event(Update::Postgame(update));
+                |revision, session, update| {
+                    let _ = honor_events.send_event(Update::Postgame(revision, session, update));
                 },
             )
         })
@@ -763,7 +763,25 @@ fn run_window(
         }
     }
     if let WindowMode::AutomationTest(case) = &mode {
-        automation_fixture::capture(case, &mut model, &mut view)?;
+        if matches!(case.as_str(), "honor-lost" | "lobby-lost") {
+            // Rendering only. Dispatch is exercised separately by the scripted worker tests.
+            model.draft.phase = "EndOfGame".into();
+            model.game.honor_targets.clear();
+            view.ready.preferred.clear();
+            view.ready.auto_lobby = true;
+            view.ready.honor = case == "honor-lost";
+            let lost = automation::Outcome::Unknown("timeout");
+            if view.ready.honor {
+                view.honor_status = honor::stopped(lost);
+                view.postgame_status = "Auto lobby: waiting for honor".into();
+            } else {
+                view.honor_status.clear();
+                view.postgame_status = postgame::stopped(true, lost);
+            }
+            println!("Offline {case} rendering only. No client or dispatch.");
+        } else {
+            automation_fixture::capture(case, &mut model, &mut view)?;
+        }
         view.display_patch = "Offline fixture".into();
     }
     let mut fixture_failed = false;
@@ -864,11 +882,19 @@ fn run_window(
                         }
                         return;
                     }
-                    Update::Postgame(postgame::Update::MatchEnded {
-                        generation,
-                        game_id,
-                    }) => {
-                        if model.generation == generation && view.ready.report_review {
+                    Update::Postgame(
+                        _,
+                        session,
+                        postgame::Update::MatchEnded {
+                            generation,
+                            game_id,
+                        },
+                    ) => {
+                        if model.generation == generation
+                            && session == view.session
+                            && automation_connected
+                            && view.ready.report_review
+                        {
                             pending_report = Some(PendingReportLoad {
                                 generation,
                                 game_id,
@@ -879,11 +905,22 @@ fn run_window(
                         }
                         return;
                     }
-                    Update::Postgame(postgame::Update::Notice {
-                        generation,
-                        message,
-                    }) => {
-                        if model.generation == generation && view.postgame_status != message {
+                    Update::Postgame(
+                        revision,
+                        session,
+                        postgame::Update::Notice {
+                            generation,
+                            message,
+                        },
+                    ) => {
+                        if model.generation == generation
+                            && session == view.session
+                            && ready_tx.current(revision)
+                            && !view.automation.stopped
+                            && automation_connected
+                            && view.ready.auto_lobby
+                            && view.postgame_status != message
+                        {
                             view.postgame_status = message;
                             window.request_redraw();
                         }
@@ -895,28 +932,23 @@ fn run_window(
                         review,
                         error: report_error,
                     } => {
-                        if model.generation == generation {
+                        if model.generation == generation
+                            && view.ready.report_review
+                            && let Some(pending) = pending_report
+                                .as_mut()
+                                .filter(|pending| pending.game_id == game_id && pending.in_flight)
+                        {
                             if report_error.is_empty() {
                                 model.reports = review;
-                                if pending_report
-                                    .as_ref()
-                                    .is_some_and(|pending| pending.game_id == game_id)
-                                {
-                                    pending_report = None;
-                                }
-                            } else if let Some(pending) = pending_report
-                                .as_mut()
-                                .filter(|pending| pending.game_id == game_id)
-                            {
-                                if pending.attempts < 6 && view.ready.report_review {
-                                    pending.in_flight = false;
-                                    pending.due = Instant::now()
-                                        + Duration::from_secs(1 << pending.attempts.min(5));
-                                } else {
-                                    view.postgame_status =
-                                        format!("Report review unavailable: {report_error}");
-                                    pending_report = None;
-                                }
+                                pending_report = None;
+                            } else if pending.attempts < 6 {
+                                pending.in_flight = false;
+                                pending.due = Instant::now()
+                                    + Duration::from_secs(1 << pending.attempts.min(5));
+                            } else {
+                                view.postgame_status =
+                                    format!("Report review unavailable: {report_error}");
+                                pending_report = None;
                             }
                             settle_frames = settle_frames.max(2);
                             window.request_redraw();
@@ -979,8 +1011,13 @@ fn run_window(
                         }
                         return;
                     }
-                    Update::Honor(status) => {
-                        if view.honor_status != status {
+                    Update::Honor(revision, status) => {
+                        if automation_connected
+                            && view.ready.honor
+                            && ready_tx.current(revision)
+                            && !view.automation.stopped
+                            && view.honor_status != status
+                        {
                             view.honor_status = status;
                             window.request_redraw();
                         }
@@ -1002,6 +1039,8 @@ fn run_window(
                             Some(update) => automation_connected && view.automation.receive(update),
                             None => {
                                 view.automation.stopped = true;
+                                view.honor_status.clear();
+                                view.postgame_status.clear();
                                 true
                             }
                         };
@@ -1035,6 +1074,9 @@ fn run_window(
                 }
                 view.sync_patch(&model, &next);
                 if connection_changed {
+                    pending_report = None;
+                    view.honor_status.clear();
+                    view.postgame_status.clear();
                     view.bench_status.clear();
                     view.ready.clear_session();
                     automation_connected = next.connected && !next.player.puuid.is_empty();
@@ -1220,6 +1262,12 @@ fn run_window(
                 };
                 runtime_settings.session_generation = model.generation;
                 if runtime_settings != ready_settings {
+                    if ready_settings.honor && !runtime_settings.honor {
+                        view.honor_status.clear();
+                    }
+                    if ready_settings.auto_lobby && !runtime_settings.auto_lobby {
+                        view.postgame_status.clear();
+                    }
                     ready_settings = runtime_settings;
                     if live {
                         ready_tx.configure(&ready_settings, &model, &mut view);

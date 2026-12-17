@@ -147,6 +147,9 @@ impl Binding {
     }
 }
 
+#[cfg(test)]
+type AfterMock = Box<dyn FnMut(&str) + Send>;
+
 pub struct Lcu {
     path: PathBuf,
     riot: bool,
@@ -157,6 +160,8 @@ pub struct Lcu {
     pub requests: u64,
     #[cfg(test)]
     mock: Option<std::collections::VecDeque<MockRequest>>,
+    #[cfg(test)]
+    pub after_mock: Option<AfterMock>,
 }
 
 #[cfg(test)]
@@ -188,6 +193,8 @@ impl Lcu {
             requests: 0,
             #[cfg(test)]
             mock: None,
+            #[cfg(test)]
+            after_mock: None,
         }
     }
 
@@ -288,6 +295,9 @@ impl Lcu {
             assert_eq!(method, step.method);
             assert_eq!(endpoint, step.endpoint);
             assert_eq!(body, step.body.as_ref());
+            if let Some(after) = &mut self.after_mock {
+                after(endpoint);
+            }
             return step.result;
         }
         let response = self
@@ -373,6 +383,27 @@ impl Lcu {
         current: &dyn Fn() -> bool,
     ) -> Option<crate::automation::Outcome> {
         use crate::automation::Outcome;
+        #[cfg(test)]
+        if self.mock.is_some() {
+            if self.generation != generation || !current() {
+                return None;
+            }
+            // A scripted preparation failure checks the intended route and body
+            // without counting a send. All other steps simulate dispatch.
+            let result = self.request(generation, method, endpoint, body);
+            if result.as_ref().err().map(String::as_str) == Some("Client connection changed") {
+                return Some(Outcome::NotSent("client unavailable or changed"));
+            }
+            self.requests += 1;
+            return Some(match result {
+                Ok(_) => Outcome::Acknowledged,
+                Err(error) if error == "Client request timed out" => Outcome::Unknown("timeout"),
+                Err(error) => error
+                    .strip_prefix("Client returned HTTP ")
+                    .and_then(|s| s.parse().ok())
+                    .map_or(Outcome::Unknown("transport error"), Outcome::http),
+            });
+        }
         let Ok(request) = self.prepare(generation, method, endpoint, body) else {
             return Some(Outcome::NotSent("client unavailable or changed"));
         };

@@ -224,6 +224,10 @@ pub fn channel(closing: Arc<AtomicBool>) -> (Control, Inbox) {
 }
 
 impl Control {
+    pub fn current(&self, revision: u64) -> bool {
+        self.revision.load(Ordering::Acquire) == revision
+    }
+
     pub fn configure(
         &self,
         config: &Config,
@@ -264,10 +268,10 @@ impl<F: Fn(Option<Update>) -> bool> Drop for End<F> {
 
 pub fn run(
     inbox: Inbox,
-    report_honor: impl Fn(String),
+    report_honor: impl Fn(u64, String),
     report_bench: impl Fn(crate::champ_select::BenchChoice, String),
     report: impl Fn(Option<Update>) -> bool,
-    mut report_postgame: impl FnMut(crate::postgame::Update),
+    mut report_postgame: impl FnMut(u64, u64, crate::postgame::Update),
 ) {
     let report = End(report);
     let mut publisher = Publisher::default();
@@ -275,11 +279,9 @@ pub fn run(
     let mut settings = Settings::default();
     let mut last_player = String::new();
     let mut check = Check::default();
-    let mut honor = crate::honor::Tracker::default();
-    let mut next_honor = Instant::now();
     let mut draft = crate::champ_select::Automation::default();
     let mut riot = None;
-    let mut postgame = crate::postgame::Tracker::default();
+    let mut postgame = crate::postgame::Worker::default();
     let mut finished_bench = None;
     while !inbox.closing.load(Ordering::Acquire) {
         let config = &settings.config;
@@ -301,9 +303,13 @@ pub fn run(
             }
         };
         if let Some(next) = next {
+            let new_player = !next.player.is_empty() && next.player != last_player;
             if next.apply(&settings, &mut last_player, &mut check, &mut draft) {
-                honor = Default::default();
-                postgame = Default::default();
+                if new_player {
+                    postgame.change_player(&last_player);
+                } else {
+                    postgame.reconnect();
+                }
                 riot = None;
                 finished_bench = None;
             }
@@ -447,25 +453,18 @@ pub fn run(
         if !publish(feedback) {
             break;
         }
-        if config.honor
-            && matches!(phase, Some("PreEndOfGame" | "EndOfGame"))
-            && Instant::now() >= next_honor
-        {
-            next_honor = Instant::now() + Duration::from_secs(2);
-            if let Ok(Some(status)) = honor.vote(&mut client, generation, &config.preferred) {
-                report_honor(status);
-            }
-        }
-        if config.auto_lobby || config.report_review {
-            postgame.tick(
-                &mut client,
-                config,
-                phase,
-                honor.completed_game(),
-                Instant::now(),
-                &mut report_postgame,
-            );
-        }
+        postgame.tick(
+            &mut crate::postgame::Turn {
+                client: &mut client,
+                generation,
+                current: &current,
+            },
+            config,
+            phase,
+            Instant::now(),
+            |status| report_honor(revision, status),
+            |update| report_postgame(revision, settings.session, update),
+        );
     }
 }
 

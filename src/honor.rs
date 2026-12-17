@@ -1,4 +1,9 @@
-use crate::lcu::{Lcu, Result};
+use crate::automation::Outcome;
+use crate::lcu::Lcu;
+#[cfg(test)]
+use crate::lcu::Result;
+use crate::postgame::Turn;
+#[cfg(test)]
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, hash_map::RandomState};
@@ -6,19 +11,49 @@ use std::hash::BuildHasher;
 
 #[derive(Default)]
 pub struct Tracker {
+    dispatched: crate::postgame::Attempts,
     game: u64,
     sent: HashSet<String>,
+    recorded: HashSet<String>,
+    observed: bool,
     champions: HashMap<u64, String>,
     honored: Vec<String>,
     completed: Option<u64>,
+    receipt: Option<String>,
+    closed: bool,
+    blocked: Option<Outcome>,
+    unsent: u8,
 }
 
-fn number(value: &Value) -> Option<u64> {
-    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+pub fn number(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        let digits = value.as_str()?;
+        digits
+            .bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| digits.parse().ok())?
+    })
 }
 
 fn text<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
-    row[key].as_str().filter(|text| !text.is_empty())
+    row[key]
+        .as_str()
+        .filter(|text| !text.is_empty() && text.trim() == *text)
+}
+
+fn recorded(ballot: &Value) -> Option<HashSet<String>> {
+    let mut recipients = HashSet::new();
+    if let Some(history) = ballot.get("honoredPlayers") {
+        for row in history.as_array()? {
+            let id = match (row.get("recipientPuuid"), row.get("puuid")) {
+                (Some(a), Some(b)) if a != b => return None,
+                (Some(_), _) => text(row, "recipientPuuid")?,
+                _ => text(row, "puuid")?,
+            };
+            recipients.insert(id.to_owned());
+        }
+    }
+    Some(recipients)
 }
 
 fn available<'a>(ballot: &'a Value, sent: &HashSet<String>) -> Option<(u64, u64, Vec<&'a Value>)> {
@@ -26,17 +61,16 @@ fn available<'a>(ballot: &'a Value, sent: &HashSet<String>) -> Option<(u64, u64,
     // Missing data must not spend an invented vote or release Auto lobby.
     let budget = number(&ballot["votePool"]["votes"])?;
     let allies = ballot["eligibleAllies"].as_array()?;
-    if allies.iter().any(|row| text(row, "puuid").is_none()) {
+    if allies.iter().any(|row| text(row, "puuid").is_none())
+        || ballot.get("eligibleOpponents").is_some_and(|rows| {
+            rows.as_array()
+                .is_none_or(|rows| rows.iter().any(|row| text(row, "puuid").is_none()))
+        })
+    {
         return None;
     }
-    let mut voted = sent.clone();
-    if let Some(rows) = ballot["honoredPlayers"].as_array() {
-        voted.extend(rows.iter().filter_map(|row| {
-            text(row, "recipientPuuid")
-                .or_else(|| text(row, "puuid"))
-                .map(str::to_owned)
-        }));
-    }
+    let mut voted = recorded(ballot)?;
+    voted.extend(sent.iter().cloned());
     let remaining = budget.saturating_sub(voted.len() as u64);
     let options = allies
         .iter()
@@ -45,65 +79,210 @@ fn available<'a>(ballot: &'a Value, sent: &HashSet<String>) -> Option<(u64, u64,
     Some((budget, remaining, options))
 }
 
+// Preserve the two local exit conventions. Neither an absent ID nor an
+// empty player list for an active game identifies a closed ballot.
+fn allows_exit(ballot: &Value, game: u64, phase: &str, automatic: bool) -> bool {
+    if available(ballot, &HashSet::new()).is_none() {
+        return false;
+    }
+    let empty = ballot["eligibleAllies"]
+        .as_array()
+        .is_some_and(Vec::is_empty);
+    match number(&ballot["gameId"]) {
+        Some(0) => {
+            phase == "EndOfGame"
+                && empty
+                && ballot["eligibleOpponents"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+        }
+        Some(id) => {
+            !automatic && id == game && ballot["votePool"]["votes"].as_u64() == Some(0) && !empty
+        }
+        None => false,
+    }
+}
+
 impl Tracker {
+    pub fn change_player(&mut self, player: &str) {
+        *self = Self {
+            dispatched: self.dispatched.switch(player),
+            ..Default::default()
+        };
+    }
+
     pub fn completed_game(&self) -> Option<u64> {
         self.completed
     }
 
+    #[cfg(test)]
+    pub fn with_receipt(completed: Option<u64>) -> Self {
+        Self {
+            completed,
+            ..Default::default()
+        }
+    }
+
+    pub fn acknowledged(&self, game: u64) -> bool {
+        self.completed == Some(game) && !self.observed
+    }
+
+    // Both readers can see the history change between polls. A remembered
+    // recipient can veto an action, but cannot establish current completion.
+    pub fn remember(&mut self, game: u64, ballot: &Value) -> bool {
+        if number(&ballot["gameId"]) != Some(game) {
+            return false;
+        }
+        self.select_game(game);
+        let Some(recipients) = recorded(ballot) else {
+            return false;
+        };
+        let consistent = self.recorded.is_subset(&recipients);
+        self.recorded.extend(recipients);
+        if !self.recorded.is_empty() {
+            self.dispatched.record(game);
+        }
+        consistent
+    }
+
+    pub fn permits_exit(
+        &mut self,
+        game: u64,
+        ballot: &Value,
+        phase: &str,
+        automatic: bool,
+    ) -> bool {
+        if number(&ballot["gameId"]) == Some(game) && !self.remember(game, ballot) {
+            return false;
+        }
+        if self.observed && self.completed == Some(game) {
+            self.completed = self.still_finished(game, ballot).then_some(game);
+            if self.completed.is_some() {
+                return true;
+            }
+        }
+        allows_exit(ballot, game, phase, automatic)
+    }
+
+    fn still_finished(&self, game: u64, ballot: &Value) -> bool {
+        self.game == game
+            && number(&ballot["gameId"]) == Some(game)
+            && ballot["eligibleAllies"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+            && available(ballot, &self.sent).is_some_and(|(budget, remaining, options)| {
+                (!options.is_empty() && remaining == 0)
+                    || (options.is_empty() && remaining < budget)
+            })
+    }
+
+    pub fn reconnect(&mut self) {
+        self.closed = true;
+        self.observed |= self.completed.is_some();
+        self.completed = None;
+    }
+
+    #[cfg(test)]
     pub fn vote(
         &mut self,
         client: &mut Lcu,
         generation: u64,
         preferred: &[(String, String)],
     ) -> Result<Option<String>> {
-        let ballot = match client.get(generation, "/lol-honor-v2/v1/ballot") {
-            Ok(ballot) => ballot,
-            Err(error) => {
-                return Ok((self.game != 0 && self.completed != Some(self.game))
-                    .then(|| format!("Auto honor: ballot unavailable ({error}); retrying")));
-            }
+        let mut turn = Turn {
+            client,
+            generation,
+            current: &|| true,
         };
-        let Some(game) = number(&ballot["gameId"]).filter(|id| *id > 0) else {
-            if number(&ballot["gameId"]) == Some(0) && self.completed != Some(self.game) {
-                self.game = 0;
-                self.sent.clear();
-                self.honored.clear();
+        // The original ballot-level fixtures all use game 42. The worker
+        // tests exercise the separate phase and session reads that supply it.
+        Ok(self.poll(&mut turn, 42, preferred))
+    }
+
+    pub fn status(
+        &mut self,
+        turn: &mut Turn<'_>,
+        game: u64,
+        preferred: &[(String, String)],
+    ) -> String {
+        let message = self.poll(turn, game, preferred);
+        if self.completed == Some(game) || self.blocked.is_some() {
+            if self.receipt.is_none() {
+                self.receipt = message;
             }
-            return Ok(None);
-        };
+            return self
+                .receipt
+                .clone()
+                .unwrap_or_else(|| "Honor request acknowledged".into());
+        }
+        message.unwrap_or_else(|| "Auto honor: waiting for ballot".into())
+    }
+
+    fn select_game(&mut self, game: u64) {
         if game != self.game {
             self.sent.clear();
+            self.recorded.clear();
+            self.observed = false;
             self.honored.clear();
             self.completed = None;
+            self.receipt = None;
+            self.blocked = self
+                .dispatched
+                .contains(game)
+                .then_some(Outcome::NotSent("earlier activity for this game"));
+            self.unsent = 0;
             self.game = game;
+            self.closed = true;
         }
-        if self.completed == Some(game) {
-            return Ok(None);
-        }
-        let Some((budget, mut remaining, mut options)) = available(&ballot, &self.sent) else {
-            return Ok(None);
+    }
+
+    fn poll(
+        &mut self,
+        turn: &mut Turn<'_>,
+        game: u64,
+        preferred: &[(String, String)],
+    ) -> Option<String> {
+        self.select_game(game);
+        let ballot = match turn.get("/lol-honor-v2/v1/ballot") {
+            _ if self.blocked.is_some() => return self.blocked.map(stopped),
+            Ok(ballot) => ballot,
+            Err(error) => {
+                return (!self.closed && self.completed != Some(game))
+                    .then(|| format!("Auto honor: ballot unavailable ({error}); retrying"));
+            }
         };
-        // The client initially publishes an empty list even for a game that will
-        // have eligible allies. Wait for names or recorded votes before closing it.
-        if options.is_empty() && remaining == budget {
-            return Ok(None);
+        let ballot_game = number(&ballot["gameId"]);
+        if ballot_game == Some(0) {
+            self.closed = true;
         }
-        if remaining == 0 {
-            self.completed = Some(game);
-            return Ok(self.honored.is_empty().then(|| {
-                if budget == 0 {
-                    "Auto honor: no honor votes available for this game".into()
-                } else {
-                    "Auto honor: client already recorded honor for this game".into()
-                }
-            }));
+        let consistent = self.remember(game, &ballot);
+        // Observation alone can be contradicted. Do not start a new voting
+        // sequence when an apparently finished ballot changes underneath us.
+        if self.observed {
+            self.completed = (consistent && self.still_finished(game, &ballot)).then_some(game);
+            if self.completed.is_some() && self.sent.is_empty() {
+                self.receipt = Some(observation(number(&ballot["votePool"]["votes"])?));
+            }
+            return None;
         }
-        if options.is_empty() {
+        if game == 0 || ballot_game != Some(game) || self.completed == Some(game) {
+            return None;
+        }
+        self.closed = false;
+        if !consistent {
+            return None;
+        }
+        let (budget, mut remaining, mut options) = available(&ballot, &self.sent)?;
+        // An empty list can precede an eligible ally, even with a zero pool.
+        if ballot["eligibleAllies"].as_array()?.is_empty()
+            || (options.is_empty() && remaining == budget)
+        {
+            return None;
+        }
+        if remaining == 0 || options.is_empty() {
+            self.observed = true;
             self.completed = Some(game);
-            return Ok(self
-                .honored
-                .is_empty()
-                .then(|| "Auto honor: client already recorded honor for this game".into()));
+            return self.sent.is_empty().then(|| observation(budget));
         }
         let random = RandomState::new();
         options.sort_by_cached_key(|row| {
@@ -146,15 +325,21 @@ impl Tracker {
             let summoner = number(&row["summonerId"]).unwrap_or(0);
             let body =
                 json!({"honorType":"HEART","summonerId":summoner,"puuid":puuid,"gameId":game});
-            if let Err(error) = client.request(
-                generation,
-                Method::POST,
-                "/lol-honor-v2/v1/honor-player",
-                Some(&body),
-            ) {
-                failure = Some(error);
+            let outcome = turn.post("/lol-honor-v2/v1/honor-player", Some(&body))?;
+            if !matches!(outcome, Outcome::NotSent(_)) {
+                self.dispatched.record(game);
+            }
+            if outcome != Outcome::Acknowledged {
+                if matches!(outcome, Outcome::NotSent(_)) {
+                    self.unsent += 1;
+                }
+                if !matches!(outcome, Outcome::NotSent(_)) || self.unsent >= 3 {
+                    self.blocked = Some(outcome);
+                }
+                failure = Some(outcome);
                 break;
             }
+            self.unsent = 0;
             self.sent.insert(puuid.to_owned());
             accepted.push((row, puuid));
             remaining -= 1;
@@ -165,29 +350,39 @@ impl Tracker {
             } else {
                 "random"
             };
-            let description = self.describe(client, generation, row, puuid);
+            let description = if turn.valid() {
+                self.describe(turn.client, turn.generation, row, puuid)
+            } else {
+                "teammate".into()
+            };
             self.honored.push(format!("{description} [{source}]"));
         }
         if failure.is_none() {
             self.completed = Some(game);
         }
-        let status = if self.honored.is_empty() {
-            failure.map(|error| format!("Auto honor failed: {error}"))
+        let mut status = if let Some(outcome) = failure {
+            if self.blocked.is_some() {
+                stopped(outcome)
+            } else {
+                format!("Auto honor retrying: {}", outcome.message())
+            }
         } else {
-            let mut status = format!(
-                "Honored {} of {budget}: {}",
+            String::new()
+        };
+        if !self.honored.is_empty() {
+            if !status.is_empty() {
+                status.push('\n');
+            }
+            status.push_str(&format!(
+                "Honor requests acknowledged: {} of {budget}: {}",
                 self.honored.len(),
                 self.honored.join(", ")
-            );
+            ));
             if !missing.is_empty() {
                 status.push_str(&format!(" | not on the ballot: {}", missing.join(", ")));
             }
-            if let Some(error) = failure {
-                status.push_str(&format!(" (stopped: {error})"));
-            }
-            Some(status)
-        };
-        Ok(status)
+        }
+        Some(status)
     }
 
     fn describe(&mut self, client: &mut Lcu, generation: u64, row: &Value, puuid: &str) -> String {
@@ -240,6 +435,18 @@ impl Tracker {
     }
 }
 
+fn observation(budget: u64) -> String {
+    if budget == 0 {
+        "Auto honor: no honor votes available for this game".into()
+    } else {
+        "Auto honor: client already recorded honor for this game".into()
+    }
+}
+
+pub fn stopped(outcome: Outcome) -> String {
+    format!("Auto honor stopped: {}", outcome.message())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +465,114 @@ mod tests {
         assert_eq!(options[0]["puuid"], "c");
         ballot["votePool"]["votes"] = json!(2);
         assert_eq!(available(&ballot, &sent).unwrap().1, 0);
+    }
+
+    #[test]
+    fn malformed_vote_history_is_not_an_empty_list_of_prior_votes() {
+        for history in [
+            json!("bad"),
+            json!([{}]),
+            Value::Null,
+            json!([{"recipientPuuid":"a","puuid":"b"}]),
+            json!([{"puuid":"a "}]),
+        ] {
+            let mut client = Lcu::mocked([crate::lcu::MockRequest {
+                method: Method::GET,
+                endpoint: "/lol-honor-v2/v1/ballot",
+                body: None,
+                result: Ok(json!({"gameId":42,"votePool":{"votes":1},
+                    "eligibleAllies":[{"puuid":"a"}],"honoredPlayers":history})),
+            }]);
+            let mut tracker = Tracker::default();
+            assert_eq!(tracker.vote(&mut client, 1, &[]).unwrap(), None);
+            assert_eq!(tracker.completed_game(), None);
+            client.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn a_disappearing_server_recipient_cannot_be_voted_for_again() {
+        let get = |value| crate::lcu::MockRequest {
+            method: Method::GET,
+            endpoint: "/lol-honor-v2/v1/ballot",
+            body: None,
+            result: Ok(value),
+        };
+        let mut client = Lcu::mocked([
+            get(
+                json!({"gameId":42,"votePool":{"votes":1},"eligibleAllies":[],
+                "honoredPlayers":[{"recipientPuuid":"a"}]}),
+            ),
+            get(
+                json!({"gameId":42,"votePool":{"votes":1},"eligibleAllies":[{"puuid":"a"}],"honoredPlayers":[]}),
+            ),
+            get(json!({"gameId":42,"votePool":{"votes":1},"eligibleAllies":[{"puuid":"a"}]})),
+            get(
+                json!({"gameId":42,"votePool":{"votes":2},"eligibleAllies":[],
+                "honoredPlayers":[{"recipientPuuid":"b"}]}),
+            ),
+            get(
+                json!({"gameId":42,"votePool":{"votes":2},"eligibleAllies":[{"puuid":"b"}],
+                "honoredPlayers":[{"recipientPuuid":"a"}]}),
+            ),
+            get(
+                json!({"gameId":42,"votePool":{"votes":2},"eligibleAllies":[{"puuid":"a"}],
+                "honoredPlayers":[{"recipientPuuid":"a"},{"recipientPuuid":"b"}]}),
+            ),
+        ]);
+        let mut tracker = Tracker::default();
+        for _ in 0..5 {
+            tracker.vote(&mut client, 1, &[]).unwrap();
+            assert_eq!(tracker.completed_game(), None);
+            tracker.reconnect();
+        }
+        tracker.vote(&mut client, 1, &[]).unwrap();
+        assert_eq!(tracker.completed_game(), Some(42));
+        assert_eq!(client.requests, 0);
+        client.assert_mock_complete();
+    }
+
+    #[test]
+    fn ambiguous_partial_batch_survives_empty_data_reset_and_repeated_ballot() {
+        use crate::lcu::MockRequest;
+        let ballot = json!({"gameId":42,"votePool":{"votes":2},
+            "eligibleAllies":[{"puuid":"a","gameName":"A","tagLine":"TEST"},
+                              {"puuid":"b"},{"puuid":"c"}]});
+        let get = |value| MockRequest {
+            method: Method::GET,
+            endpoint: "/lol-honor-v2/v1/ballot",
+            body: None,
+            result: Ok(value),
+        };
+        let vote = |puuid, result| MockRequest {
+            method: Method::POST,
+            endpoint: "/lol-honor-v2/v1/honor-player",
+            body: Some(json!({"honorType":"HEART","summonerId":0,"puuid":puuid,"gameId":42})),
+            result,
+        };
+        for error in [
+            "Client returned HTTP 500",
+            "Client request timed out",
+            "Client request failed",
+        ] {
+            let mut client = Lcu::mocked([
+                get(ballot.clone()),
+                vote("a", Ok(Value::Null)),
+                vote("b", Err(error.into())),
+                get(json!({"gameId":42,"eligibleAllies":[],"votePool":{"votes":2}})),
+                get(json!({"gameId":0})),
+                get(ballot.clone()),
+            ]);
+            let mut tracker = Tracker::default();
+            let preferred = [("a".into(), "A".into()), ("b".into(), "B".into())];
+            let status = tracker.vote(&mut client, 1, &preferred).unwrap().unwrap();
+            for _ in 0..3 {
+                tracker.vote(&mut client, 1, &preferred).unwrap();
+                assert_eq!(tracker.completed_game(), None);
+            }
+            assert!(status.contains("outcome unknown"));
+            client.assert_mock_complete();
+        }
     }
 
     #[test]
@@ -303,7 +618,7 @@ mod tests {
         assert_eq!(
             tracker.vote(&mut lcu, 1, &preferred).unwrap().as_deref(),
             Some(
-                "Honored 2 of 2: MID - Ahri - First#TR1 [pick], Nami - Second#EUW [random] | not on the ballot: Absent#TR1"
+                "Honor requests acknowledged: 2 of 2: MID - Ahri - First#TR1 [pick], Nami - Second#EUW [random] | not on the ballot: Absent#TR1"
             )
         );
         assert!(tracker.vote(&mut lcu, 1, &preferred).unwrap().is_none());
@@ -431,7 +746,7 @@ mod tests {
         let mut client = Lcu::mocked([
             get(),
             post("a", 1, Ok(Value::Null)),
-            post("b", 2, Err("Client returned HTTP 500".into())),
+            post("b", 2, Err("Client connection changed".into())),
             get(),
             post("b", 2, Ok(Value::Null)),
         ]);
@@ -442,7 +757,7 @@ mod tests {
                 .vote(&mut client, 1, &preferred)
                 .unwrap()
                 .unwrap()
-                .contains("stopped: Client returned HTTP 500")
+                .contains("Auto honor retrying: not sent")
         );
         assert_eq!(tracker.completed_game(), None);
         assert!(
@@ -450,9 +765,10 @@ mod tests {
                 .vote(&mut client, 1, &preferred)
                 .unwrap()
                 .unwrap()
-                .contains("Honored 2 of 2")
+                .contains("Honor requests acknowledged: 2 of 2")
         );
         assert_eq!(tracker.completed_game(), Some(42));
+        assert_eq!(client.requests, 2);
         client.assert_mock_complete();
     }
 
