@@ -13,6 +13,7 @@ mod honor;
 mod lcu;
 mod misc;
 mod palette;
+mod patch;
 mod postgame;
 mod preferences;
 mod private_room;
@@ -60,10 +61,11 @@ enum Update {
         review: reports::Model,
         error: String,
     },
-    Counter(counter::Request, Result<counter::Results, String>),
-    CounterAvailability(u64, champ_select::Panel, String),
+    Counter(u64, counter::Request, Result<counter::Results, String>),
+    CounterAvailability(u64, u64, champ_select::Panel, String),
     LocalNotice(String),
     Patch {
+        session: u64,
         prefix: String,
         version: String,
     },
@@ -324,11 +326,27 @@ fn fixture() -> Model {
             name: "Example#TEST".into(),
             ..Default::default()
         },
-        patch: "Test data".into(),
         matches,
         people,
         shared: Some(("Player 000#TEST".into(), shared, 0)),
         ..Default::default()
+    }
+}
+
+fn counter_fixture(request: &counter::Request) -> counter::Results {
+    counter::Results {
+        request: request.clone(),
+        source_url: request.source_url(),
+        tier: "All ranks",
+        rows: [51, 15, 18]
+            .into_iter()
+            .map(|champion| counter::Suggestion {
+                champion,
+                win_rate: 52.,
+                advantage: 1.,
+                games: 2000,
+            })
+            .collect(),
     }
 }
 
@@ -368,6 +386,7 @@ enum WindowMode {
     Normal,
     Smoke,
     PreferencesTest,
+    PatchTest,
 }
 
 fn run_window(
@@ -382,8 +401,10 @@ fn run_window(
     let launched = Instant::now();
     let smoke = matches!(mode, WindowMode::Smoke);
     let offline = matches!(mode, WindowMode::PreferencesTest);
-    let remember_preferences = !smoke && capture.is_none();
+    let patch_test = matches!(mode, WindowMode::PatchTest);
+    let remember_preferences = !smoke && capture.is_none() && !patch_test;
     let live = remember_preferences && !offline;
+    let client_worker = capture.is_none() && !offline && !patch_test;
     let (prefs, preferences_error) = if remember_preferences {
         match preferences::Preferences::try_load() {
             Ok(prefs) => (prefs, String::new()),
@@ -413,6 +434,8 @@ fn run_window(
     platform.attach_window(imgui.io_mut(), window, HiDpiMode::Locked(1.0));
 
     let (tx, rx) = mpsc::sync_channel::<(u64, Job)>(1);
+    let (patch_tx, patch_rx) = mpsc::sync_channel::<patch::Query>(1);
+    let mut patch_rx = Some(patch_rx);
     let patch_events = proxy.clone();
     let client_events = proxy.clone();
     let game_visible = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -424,17 +447,18 @@ fn run_window(
     let (ready_tx, ready_rx) = mpsc::channel();
     let honor_events = proxy.clone();
     let counter_events = proxy.clone();
-    let (counter_tx, counter_rx) = mpsc::channel::<counter::Request>();
+    let (counter_tx, counter_rx) = mpsc::channel::<(u64, counter::Request)>();
     let counter_worker = live.then(|| {
         std::thread::spawn(move || {
             let mut service = counter::Service::default();
-            while let Ok(mut request) = counter_rx.recv() {
+            while let Ok(mut work) = counter_rx.recv() {
                 while let Ok(newer) = counter_rx.try_recv() {
-                    request = newer;
+                    work = newer;
                 }
+                let (session, request) = work;
                 let result = service.load(&request);
                 if counter_events
-                    .send_event(Update::Counter(request, result))
+                    .send_event(Update::Counter(session, request, result))
                     .is_err()
                 {
                     break;
@@ -461,15 +485,16 @@ fn run_window(
             )
         })
     });
-    let worker = (capture.is_none() && !offline).then(|| {
+    let worker = client_worker.then(|| {
+        let patch_rx = patch_rx.take().unwrap();
         std::thread::spawn(move || {
             let mut lcu = lcu::Lcu::new(lcu::lockfile());
-            let mut stats = Service::with_close_flag(worker_closing);
+            let mut stats = Service::with_close_flag(worker_closing.clone());
             let mut seen = None;
             let mut next_identity = Instant::now();
             let mut next_invites = Instant::now();
             let mut misc_prefetched = false;
-            loop {
+            while !worker_closing.load(std::sync::atomic::Ordering::Relaxed) {
                 let (connected, mut message) = match lcu.refresh() {
                     Ok(connected) => (connected, String::new()),
                     Err(error) => (false, error),
@@ -493,6 +518,10 @@ fn run_window(
                     && stats.model.player.name.is_empty()
                 {
                     message = stats.identify(&mut lcu).err().unwrap_or_default();
+                    if lcu.refresh().ok() != Some(true) || lcu.generation != stats.model.generation
+                    {
+                        continue;
+                    }
                     next_identity = Instant::now() + Duration::from_secs(3);
                     if proxy
                         .send_event(Update::Session(stats.model.clone(), message))
@@ -501,24 +530,37 @@ fn run_window(
                         break;
                     }
                 }
+                if let Ok(query) = patch_rx.try_recv()
+                    && query.current(&stats.model)
+                    && !worker_closing.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    let result = query.read(&mut lcu);
+                    if lcu.refresh().ok() != Some(true) || lcu.generation != query.generation {
+                        continue;
+                    }
+                    query.respond(result);
+                }
                 match rx.recv_timeout(Duration::from_secs(1)) {
+                    _ if worker_closing.load(std::sync::atomic::Ordering::Relaxed) => break,
+                    // The session reset already releases the old loading state. Never
+                    // label a stale queued job's completion with the new model.
+                    Ok((generation, _)) if generation != stats.model.generation => continue,
                     Ok((generation, job)) => {
                         let report_load = match &job {
                             Job::Reports(reports::Action::Load(game_id)) => Some(*game_id),
                             _ => None,
                         };
-                        let counter_availability = matches!(&job, Job::CounterPickable(_));
+                        let counter_session = match &job {
+                            Job::CounterPickable(_, session) => Some(*session),
+                            _ => None,
+                        };
                         let cleanup = matches!(
                             job,
                             Job::Control(
                                 controls::Action::Cleanup(_) | controls::Action::LaunchLegacy
                             )
                         );
-                        let error = if generation == stats.model.generation {
-                            stats.run(&mut lcu, job).err().unwrap_or_default()
-                        } else {
-                            "Client connection changed".into()
-                        };
+                        let error = stats.run(&mut lcu, job).err().unwrap_or_default();
                         let local_notice = cleanup.then(|| {
                             if error.is_empty() {
                                 stats.model.controls.notice.clone()
@@ -539,9 +581,10 @@ fn run_window(
                                 review: stats.model.reports.clone(),
                                 error,
                             }
-                        } else if counter_availability {
+                        } else if let Some(session) = counter_session {
                             Update::CounterAvailability(
                                 generation,
+                                session,
                                 stats.model.draft.clone(),
                                 error,
                             )
@@ -614,7 +657,7 @@ fn run_window(
         })
     });
 
-    let mut model = if capture.is_some() {
+    let mut model = if capture.is_some() || patch_test {
         fixture()
     } else {
         Model::default()
@@ -623,6 +666,9 @@ fn run_window(
     view.prefs = prefs;
     view.ready = view.prefs.game.clone();
     view.saves.error = preferences_error;
+    if capture.is_some() && !capture_draft {
+        view.display_patch = "Test data".into();
+    }
     if capture_game {
         model.game.honor_targets = vec![
             ("premade-a".into(), "Premade One#TR1".into()),
@@ -646,7 +692,6 @@ fn run_window(
     }
     if capture_draft {
         view.preview_report = std::env::args().any(|arg| arg == "--capture-report");
-        model.patch = "16.22".into();
         model.draft.phase = "ChampSelect".into();
         model.draft.active = true;
         model.draft.game = Some(42);
@@ -686,30 +731,23 @@ fn run_window(
             }],
             notice: "Synthetic layout preview".into(),
         };
-        let request = counter::Request::new(
-            model.generation,
-            Some(42),
-            22,
-            "Ashe",
-            counter::Role::Bottom,
-            &model.patch,
-        )?;
-        let result = counter::Results {
-            request: request.clone(),
-            source_url: request.source_url(),
-            tier: "All ranks",
-            rows: [51, 15, 18]
-                .into_iter()
-                .map(|champion| counter::Suggestion {
-                    champion,
-                    win_rate: 52.,
-                    advantage: 1.,
-                    games: 2000,
-                })
-                .collect(),
-        };
-        view.preview_counter(request, result);
+        if patch_test {
+            view.select_counter(22, counter::Role::Bottom);
+        } else {
+            let request = counter::Request::new(
+                model.generation,
+                Some(42),
+                22,
+                "Ashe",
+                counter::Role::Bottom,
+                "16.22",
+            )?;
+            let result = counter_fixture(&request);
+            view.patch = patch::State::Ready(request.patch.clone());
+            view.preview_counter(request, result);
+        }
     }
+    let mut fixture_failed = false;
     let mut ready_settings = ready::Config::default();
     let mut automation_connected = false;
     let mut open_recovery = false;
@@ -732,8 +770,6 @@ fn run_window(
     let success = std::rc::Rc::new(std::cell::Cell::new(remember_preferences));
     let passed = success.clone();
     let mut settle_frames = 1u8;
-    let mut checked_patch = String::new();
-    let mut display_patch = String::new();
     let mut client_scan_running = false;
     let mut pending_report: Option<PendingReportLoad> = None;
     window.set_visible(true);
@@ -754,6 +790,11 @@ fn run_window(
         match event {
             Event::UserEvent(update) => {
                 let (next, status) = match update {
+                    Update::Session(ref next, _) | Update::Completed(ref next, _)
+                        if next.generation < model.generation =>
+                    {
+                        return;
+                    }
                     Update::Session(next, status) => (next, status),
                     Update::Completed(next, status) => {
                         loading = None;
@@ -836,28 +877,17 @@ fn run_window(
                         }
                         return;
                     }
-                    Update::Counter(request, result) => {
-                        if model.generation == request.generation
-                            && view.counter_pending.as_ref() == Some(&request)
-                        {
-                            view.counter_pending = None;
-                            match result {
-                                Ok(result) => {
-                                    view.counter_result = Some(result);
-                                    view.counter_error.clear();
-                                }
-                                Err(message) => {
-                                    view.counter_result = None;
-                                    view.counter_error = message;
-                                }
-                            }
+                    Update::Counter(session, request, result) => {
+                        if view.finish_counter(&model, session, request, result) {
                             settle_frames = settle_frames.max(2);
                             window.request_redraw();
                         }
                         return;
                     }
-                    Update::CounterAvailability(generation, draft, message) => {
-                        if model.generation == generation
+                    Update::CounterAvailability(generation, session, draft, message) => {
+                        if view.session == session
+                            && model.generation == generation
+                            && model.draft.phase == "ChampSelect"
                             && model.draft.game == draft.game
                             && draft.phase == "ChampSelect"
                         {
@@ -933,11 +963,13 @@ fn run_window(
                         window.request_redraw();
                         return;
                     }
-                    Update::Patch { prefix, version } => {
-                        if prefix == model.patch {
-                            display_patch = version;
-                            window.request_redraw();
-                        }
+                    Update::Patch {
+                        session,
+                        prefix,
+                        version,
+                    } => {
+                        view.apply_display_patch(session, &prefix, version);
+                        window.request_redraw();
                         return;
                     }
                 };
@@ -949,6 +981,7 @@ fn run_window(
                     view.reset_session();
                     loading = None;
                 }
+                view.sync_patch(&model, &next);
                 if connection_changed {
                     view.ready.clear_session();
                     automation_connected = next.connected && !next.player.puuid.is_empty();
@@ -965,17 +998,6 @@ fn run_window(
                 } else {
                     1
                 };
-                if live && !next.patch.is_empty() && checked_patch != next.patch {
-                    checked_patch = next.patch.clone();
-                    display_patch.clear();
-                    let prefix = checked_patch.clone();
-                    let events = patch_events.clone();
-                    std::thread::spawn(move || {
-                        if let Some(version) = lookup_patch(&prefix) {
-                            let _ = events.send_event(Update::Patch { prefix, version });
-                        }
-                    });
-                }
                 model = next;
                 error = status;
                 if smoke && model.connected && error.is_empty() {
@@ -1066,10 +1088,10 @@ fn run_window(
                     &model,
                     loading,
                     &error,
-                    &display_patch,
                     (capture.is_some() && !capture_game) || smoke,
+                    patch_test,
                 ) {
-                    let background = matches!(&job, Job::CounterPickable(_));
+                    let background = matches!(&job, Job::CounterPickable(..));
                     let label = job.label();
                     if tx.try_send((model.generation, job)).is_ok() {
                         if !background {
@@ -1080,11 +1102,27 @@ fn run_window(
                         window.request_redraw();
                     }
                 }
-                if let Some(request) = view.counter_request.take()
-                    && counter_tx.send(request).is_err()
+                if patch_test
+                    && fixture_failed
+                    && ui.is_key_pressed_no_repeat(imgui::Key::Enter)
+                    && let Some(rx) = &patch_rx
+                    && let Ok(query) = rx.try_recv()
                 {
-                    view.counter_pending = None;
-                    view.counter_error = "Counter worker is unavailable".into();
+                    query.respond(Ok(serde_json::json!("16.22.1")));
+                    println!("Fixture delivered patch 16.22.1");
+                }
+                if let Some(request) = view.counter_request.take() {
+                    if patch_test {
+                        println!("Fixture Counter request for patch {}", request.patch);
+                        let result = counter_fixture(&request);
+                        if view.finish_counter(&model, view.session, request, Ok(result)) {
+                            passed.set(fixture_failed);
+                        }
+                        window.request_redraw();
+                    } else if counter_tx.send((view.session, request)).is_err() {
+                        view.counter_pending = None;
+                        view.counter_error = "Counter worker is unavailable".into();
+                    }
                 }
                 game_visible.store(
                     view.game_visible && !smoke,
@@ -1140,9 +1178,12 @@ fn run_window(
                     };
                     window.request_redraw();
                 }
-                if let Some(pid) = view.client_request.take() {
+                if let Some(pid) = view.client_request.take()
+                    && pid != lcu::selected_process()
+                {
                     view.local_status = match lcu::select_process(pid) {
                         Ok(()) => {
+                            view.reset_patch();
                             view.ready.clear_session();
                             automation_connected = false;
                             ready_settings = ready::Config::default();
@@ -1213,6 +1254,34 @@ fn run_window(
                 window.request_redraw();
             }
             Event::AboutToWait => {
+                if (client_worker || patch_test)
+                    && view.patch.poll(Instant::now(), &model, &patch_tx)
+                {
+                    if patch_test
+                        && !fixture_failed
+                        && let Some(rx) = &patch_rx
+                        && let Ok(query) = rx.try_recv()
+                    {
+                        query.respond(Err("Client request timed out".into()));
+                        fixture_failed = true;
+                        println!("Fixture rejected the first patch request");
+                    }
+                    if live && let Some(prefix) = view.patch.version() {
+                        let prefix = prefix.to_owned();
+                        let session = view.session;
+                        let events = patch_events.clone();
+                        std::thread::spawn(move || {
+                            if let Some(version) = lookup_patch(&prefix) {
+                                let _ = events.send_event(Update::Patch {
+                                    session,
+                                    prefix,
+                                    version,
+                                });
+                            }
+                        });
+                    }
+                    window.request_redraw();
+                }
                 if !view.ready.report_review {
                     pending_report = None;
                 }
@@ -1266,26 +1335,21 @@ fn run_window(
                 } else {
                     target.set_control_flow(ControlFlow::Wait);
                 }
-                if let Some(due) = view.saves.deadline()
-                    && match target.control_flow() {
-                        ControlFlow::Wait => true,
-                        ControlFlow::WaitUntil(other) => due < other,
-                        ControlFlow::Poll => false,
-                    }
-                {
-                    target.set_control_flow(ControlFlow::WaitUntil(due));
-                }
-                if let Some(pending) = pending_report
+                let report_due = pending_report
                     .as_ref()
                     .filter(|pending| !pending.in_flight && loading.is_none())
+                    .map(|pending| pending.due);
+                for due in [view.saves.deadline(), view.patch.deadline(), report_due]
+                    .into_iter()
+                    .flatten()
                 {
                     let earlier = match target.control_flow() {
                         ControlFlow::Wait => true,
-                        ControlFlow::WaitUntil(other) => pending.due < other,
+                        ControlFlow::WaitUntil(other) => due < other,
                         ControlFlow::Poll => false,
                     };
                     if earlier {
-                        target.set_control_flow(ControlFlow::WaitUntil(pending.due));
+                        target.set_control_flow(ControlFlow::WaitUntil(due));
                     }
                 }
             }
@@ -1345,7 +1409,21 @@ fn main() {
             }
         }
     }
-    let result = if args.iter().any(|arg| arg == "--preferences-test") {
+    let result = if args.iter().any(|arg| arg == "--patch-test") {
+        if args.len() != 1 {
+            Err("Run --patch-test alone".into())
+        } else {
+            run_window(
+                WindowMode::PatchTest,
+                false,
+                None,
+                false,
+                true,
+                false,
+                false,
+            )
+        }
+    } else if args.iter().any(|arg| arg == "--preferences-test") {
         // Require an explicit child-process sandbox before resolving any preferences.
         let isolated = std::env::var_os("APPDATA")
             .map(std::path::PathBuf::from)

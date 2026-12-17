@@ -121,7 +121,6 @@ pub struct Model {
     pub generation: u64,
     pub connected: bool,
     pub player: Person,
-    pub patch: String,
     pub matches: Vec<Match>,
     pub people: Vec<Person>,
     pub ranks: Vec<String>,
@@ -134,7 +133,7 @@ pub struct Model {
 
 pub enum Job {
     Reports(crate::reports::Action),
-    CounterPickable(Option<u64>),
+    CounterPickable(Option<u64>, u64),
     InspectById(bool, String),
     Social(Social),
     Builds(crate::builds::Action),
@@ -165,7 +164,7 @@ impl Job {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Reports(_) => "Updating report review...",
-            Self::CounterPickable(_) => "Checking available champions...",
+            Self::CounterPickable(..) => "Checking available champions...",
             Self::InspectById(..) => "Looking up player...",
             Self::Social(_) => "Waiting for client...",
             Self::Builds(_) => "Updating build lists...",
@@ -614,9 +613,6 @@ impl Service {
     pub fn identify(&mut self, lcu: &mut Lcu) -> Result<()> {
         let g = self.model.generation;
         self.model.player = person(&lcu.get(g, "/lol-summoner/v1/current-summoner")?);
-        if let Ok(v) = lcu.get(g, "/lol-patch/v1/game-version") {
-            self.model.patch = string(&v).split('.').take(2).collect::<Vec<_>>().join(".");
-        }
         Ok(())
     }
     fn details(&mut self, lcu: &mut Lcu, id: u64, include_ranks: bool) -> Result<&[Participant]> {
@@ -749,7 +745,7 @@ impl Service {
                 }
                 result?;
             }
-            Job::CounterPickable(game) => {
+            Job::CounterPickable(game, _) => {
                 self.refresh_draft(lcu);
                 if self.model.draft.phase != "ChampSelect" || self.model.draft.game != game {
                     return Err("Champion select changed".into());

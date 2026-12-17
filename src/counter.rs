@@ -80,15 +80,9 @@ impl Request {
         role: Role,
         patch: &str,
     ) -> Result<Self, String> {
-        let version: Vec<_> = patch.split('.').take(2).collect();
-        if enemy == 0
-            || version.len() != 2
-            || version
-                .iter()
-                .any(|part| part.is_empty() || part.parse::<u16>().is_err())
-        {
-            return Err("Counter needs a champion and the current patch".into());
-        }
+        let version = crate::patch::prefix(patch)
+            .filter(|_| enemy != 0)
+            .ok_or("Counter needs a champion and the current patch")?;
         let slug = match enemy {
             20 => "nunu".into(),
             62 => "wukong".into(),
@@ -107,7 +101,7 @@ impl Request {
             game,
             enemy,
             role,
-            patch: version.join("."),
+            patch: version,
             slug,
         })
     }
