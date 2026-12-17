@@ -1300,8 +1300,8 @@ fn champion_distance(left: &str, right: &str) -> usize {
     let left: Vec<_> = left.chars().take(50).collect();
     let right: Vec<_> = right.chars().take(50).collect();
     let mut rows = [[0usize; 51]; 3];
-    for i in 0..=right.len() {
-        rows[0][i] = i;
+    for (i, cell) in rows[0][..=right.len()].iter_mut().enumerate() {
+        *cell = i;
     }
     for i in 1..=left.len() {
         rows[i % 3][0] = i;

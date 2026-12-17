@@ -1,0 +1,147 @@
+# Rust UI migration roadmap
+
+The target is application-owned code in Rust. Retain the services and their tests.
+Move the Windows UI to egui/eframe and retire the application's C/C++ GUI build
+chain only after parity is demonstrated.
+Win32 integration remains in scope. The [Phase 0 baseline](phase0-baseline.md)
+records the starting revision, observed limitations and source references.
+
+## 0. Establish the baseline
+
+Record the worktree and SHA, inspect the Windows toolchain and run formatting,
+strict Clippy, locked release tests and the locked release build in sequence.
+Use the isolated synthetic Stats capture for an interactive Windows check.
+
+**Acceptance** requires a result or a specific blocker for every check and a
+known revision for comparison. The Windows run at `199da0e311e98fe193295783f24b15e0193e6207`
+passed formatting, all 79 release tests, the release build and one visually
+verified Direct3D 11 Stats capture. Strict Clippy failed with 10 diagnostics
+under Rust 1.100.1. The [original findings](phase0-baseline.md#strict-clippy-findings)
+remain recorded against that commit.
+
+**[Phase 0.1](phase0.1-clippy-cleanup.md) is complete on the uncommitted working tree.**
+Formatting and strict Clippy passed with zero remaining diagnostics. Both debug
+and release passed the same 79 tests. The release build and fresh synthetic
+Direct3D 11 capture passed, including visual comparison with Phase 0.
+Close recovery remains the first reliability fix.
+
+## 1. Stabilize verified behavior
+
+Start with close recovery. Keep each fix small and pair it with a regression
+that exercises the observed failure. Reuse queued `Lcu::mocked` requests,
+temporary preferences folders and explicit time inputs.
+
+| Change | Behavioral evidence |
+| --- | --- |
+| Recover from a failed close save | Simulate invalid JSON and a write failure. Show Retry, Cancel and Exit without saving. Cancel keeps the window open. Retry can save after recovery. Explicit discard cancels pending saves, signals shutdown and exits without touching corrupt bytes. Successful merges retain unknown keys. |
+| Load player and patch independently | Let identity succeed and the first patch fetch fail. Retry the metadata on a bounded schedule or explicit Counter Retry. Recover without reconnecting, keep the player, reject stale generations and request matchups only with a valid patch. |
+| Surface automation outcomes | Emit structured events keyed by session, relevant game and action. Deduplicate repeated failures and clear on recovery or session change. Exercise accept, immediate pick/ban, swaps and chat alongside existing bench and late feedback. Recheck state before bounded safe retries. On an ambiguous chat POST, mark delivery unconfirmed and prevent automatic replay, following the precedent in `reports.rs`. |
+| Validate bot levels | Use the advertised set in the UI and `Job::AddBot`. Verify supported, rejected, missing and explicitly empty lists. Send no POST for unsupported levels. Restrict any justified legacy fallback to omitted metadata. |
+| Report capture exclusion accurately | Keep the desired preference separate from the result for this window. Simulate Win32 rejection at startup and a successful retry. Show the failure and never indicate protection before success. |
+
+Before changing Honor, establish how the protocol distinguishes a provisional
+empty ballot from a terminal zero-vote game. Preserve the test where allies
+appear later. For a known terminal ballot, verify that no vote is sent and
+Auto lobby can proceed only for the matching game.
+Check Counter slugs against localized examples before adopting a canonical
+ID-to-slug table. Reproduce timed minimize/resume on Windows before changing
+redraw scheduling.
+
+**Accept each fix** when the regression fails before the change and passes
+afterward. Run the full locked suite and record any remaining conditional risks
+with their missing evidence.
+
+## 2. Make Windows checks reproducible
+
+Prepare a reviewable local workflow for an explicit Windows runner and x64 MSVC
+target. Record Rust, MSVC and SDK versions. Pin the toolchain and vcpkg revision,
+install static FreeType, retain the CRT flag and key caches by versions, triplet
+and lockfile. Run the four baseline commands without weakening diagnostics.
+Identify the tested release executable by commit and checksum. Keep desktop-only
+validation separate when no interactive session exists.
+
+**Accept the local workflow** when a clean Windows checkout can repeat the
+steps and produce a tested artifact. Publishing the workflow for execution
+is a later owner decision. Record remote CI as green only after a successful
+run for the same SHA, with a link to that run.
+
+## 3. Separate the smallest shared core
+
+Start at `stats::{Job, Model, Service}` and the `main.rs` worker and `Update`
+boundaries. Extract only the coordination both frontends need, including session
+changes, cancellation, result routing and retry state. Keep the blocking clients,
+channels and existing service modules. Leave widgets, window events, rendering,
+font resources and clipboard adapters with the frontend. Isolate the
+`winit::Window` dependency in capture exclusion from other platform operations.
+
+**Accept the shared core** when its tests simulate connection, job completion,
+a stale result, reconnect and shutdown without a window or ImGui types.
+The existing frontend must still run the same flows through that core.
+
+## 4. Prove one complete egui/eframe screen
+
+Add a separately selectable frontend while retaining the ImGui reference.
+Start with the read-only Stats flow. Submit `Job::History`, display the list,
+select a match with `Job::Detail` and render participants and ranks. Reuse the
+existing detail cache test and shared fixtures.
+
+**Accept the screen** when both frontends produce equivalent history and detail results
+on the same fixtures. Verify loading, empty, error, retry and session switch
+states, including a late reply from the previous account.
+
+## 5. Migrate the remaining features in increments
+
+Maintain a parity checklist for each slice. Move Launch and Settings, Profile
+and Info, builds and runes, Misc and performance restore, then lobby, draft,
+Counter, Honor and report review. Finish the remaining Stats actions. Verify
+the selected process, account, generation and game before applying actions.
+Preserve explicit confirmations, settings compatibility and recovery paths.
+
+Test Unicode text and clipboard round trips, keyboard input, saved window size,
+capture exclusion and mixed-DPI monitor changes. Coordinate font selection,
+scale changes, cache invalidation, hit testing and renderer recovery.
+
+**Accept each slice** after comparing fixture results side by side and checking
+its Windows integrations. Cancelled or stale actions send nothing. Any parity gap
+stays visible on the checklist and blocks retirement of the affected path.
+
+## 6. Validate Windows parity and measure performance
+
+Retest launch, disconnect/reconnect, process switching, automation feedback,
+backup/restore, resize, minimize/resume and exit. Use synthetic sessions for
+mutations. Compare the original and candidate release builds on the same
+machine with recorded SHAs, toolchain, renderer, DPI, data and cache state.
+
+Measure repeated cold and warm launches to first usable frame, idle CPU and
+working set over equal visible and minimized intervals, and input-to-frame
+latency for the same interactions. Use a sustained controlled session for idle
+sampling. The capture command exits after a few frames.
+
+**Accept the comparison** when it records actual samples, variation, functional
+differences and any trade-offs. Resolve parity blockers before removal. No timing
+or memory baseline was measured in Phase 0.
+
+## 7. Retire the old GUI build chain
+
+After parity, remove ImGui bindings and adapters, the custom DX11 bridge and
+vendored backend, the ImGui atlas ABI and unused GL fallback dependencies.
+Retire `build.rs`, direct `cc` and FreeType/vcpkg setup when no longer needed.
+Review the CRT choice independently and update CI and build instructions.
+
+**Accept removal** when a clean Windows checkout builds and passes tests without
+the old GUI prerequisites. Inspect `cargo tree --locked --target x86_64-pc-windows-msvc -e normal,build,features`
+with the actual release feature flags, plus verbose build logs and the binary's
+imports. Document remaining native, build-time, Win32 and unsafe boundaries.
+GitHub language percentages cannot establish transitive Rust purity, absence
+of unsafe code or performance gains.
+
+## 8. Prepare the release candidate
+
+Update the README, prerequisites, diagnostics, release notes, known limitations
+and settings recovery guidance. Build a locked candidate from a known clean
+commit. Record its checksum, features, test evidence and rollback procedure.
+
+**Accept the candidate** after testing that exact binary on Windows, including
+fresh launch, settings upgrade, a complete screen flow and shutdown. Link it to
+its SHA and validation record. Remote merge and release publication each
+require a separate later decision.

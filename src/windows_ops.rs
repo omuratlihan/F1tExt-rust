@@ -279,8 +279,8 @@ fn command_line(pid: u32) -> Result<Vec<OsString>> {
     let begin = buffer.as_ptr() as usize;
     let text = header.buffer as usize;
     let bytes = header.len as usize;
-    if bytes % 2 != 0
-        || text % 2 != 0
+    if !bytes.is_multiple_of(2)
+        || !text.is_multiple_of(2)
         || text < begin
         || text
             .checked_add(bytes)

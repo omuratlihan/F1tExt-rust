@@ -1078,11 +1078,11 @@ fn run_window(
                         window.request_redraw();
                     }
                 }
-                if let Some(request) = view.counter_request.take() {
-                    if counter_tx.send(request).is_err() {
-                        view.counter_pending = None;
-                        view.counter_error = "Counter worker is unavailable".into();
-                    }
+                if let Some(request) = view.counter_request.take()
+                    && counter_tx.send(request).is_err()
+                {
+                    view.counter_pending = None;
+                    view.counter_error = "Counter worker is unavailable".into();
                 }
                 game_visible.store(
                     view.game_visible && !smoke,

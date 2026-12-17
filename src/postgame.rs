@@ -154,10 +154,10 @@ impl Tracker {
         };
         let current_game = id(&session["gameData"]["gameId"]);
         if active {
-            if let Some(game) = current_game {
-                if game != self.game || self.ended {
-                    self.set_game(game);
-                }
+            if let Some(game) = current_game
+                && (game != self.game || self.ended)
+            {
+                self.set_game(game);
             }
             return;
         }

@@ -104,6 +104,9 @@ pub struct Summary {
     pub deaths: u64,
     pub assists: u64,
 }
+
+type SharedMatches = (String, Vec<(usize, Match, Participant)>, usize);
+
 #[derive(Clone, Default)]
 pub struct Model {
     pub(crate) inspected_id: u64,
@@ -125,7 +128,7 @@ pub struct Model {
     pub restrictions: Vec<String>,
     pub mastery: Vec<(String, u64, u64, u64)>,
     pub detail: Option<(Match, Vec<Participant>)>,
-    pub shared: Option<(String, Vec<(usize, Match, Participant)>, usize)>,
+    pub shared: Option<SharedMatches>,
     pub inspected: Option<(Person, Vec<String>)>,
 }
 
@@ -241,11 +244,8 @@ fn rank_lines(response: &Value) -> Result<Vec<String>> {
                 ));
             }
             let (wins, losses) = (number(&v["wins"]), number(&v["losses"]));
-            if wins + losses > 0 {
-                line.push_str(&format!(
-                    "  {wins}W {losses}L  {}%",
-                    wins * 100 / (wins + losses)
-                ));
+            if let Some(games) = std::num::NonZeroU64::new(wins + losses) {
+                line.push_str(&format!("  {wins}W {losses}L  {}%", wins * 100 / games));
             }
             if v["isProvisional"].as_bool() == Some(true) {
                 line.push_str("  provisional");
