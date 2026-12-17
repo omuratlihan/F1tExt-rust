@@ -19,21 +19,25 @@ verified Direct3D 11 Stats capture. Strict Clippy failed with 10 diagnostics
 under Rust 1.100.1. The [original findings](phase0-baseline.md#strict-clippy-findings)
 remain recorded against that commit.
 
-**[Phase 0.1](phase0.1-clippy-cleanup.md) is complete on the uncommitted working tree.**
+**[Phase 0.1](phase0.1-clippy-cleanup.md) is complete.**
 Formatting and strict Clippy passed with zero remaining diagnostics. Both debug
 and release passed the same 79 tests. The release build and fresh synthetic
 Direct3D 11 capture passed, including visual comparison with Phase 0.
-Close recovery remains the first reliability fix.
+The verified files were subsequently checkpointed locally at
+`65270ad470ec784bcc295f3dc65a002771e03db5`.
 
 ## 1. Stabilize verified behavior
 
-Start with close recovery. Keep each fix small and pair it with a regression
+Keep each fix small and pair it with a regression
 that exercises the observed failure. Reuse queued `Lcu::mocked` requests,
 temporary preferences folders and explicit time inputs.
 
+**[Phase 1.1](phase1.1-preferences-exit.md) passed locally on the working tree.**
+The next focused change is independent player and patch loading.
+
 | Change | Behavioral evidence |
 | --- | --- |
-| Recover from a failed close save | Simulate invalid JSON and a write failure. Show Retry, Cancel and Exit without saving. Cancel keeps the window open. Retry can save after recovery. Explicit discard cancels pending saves, signals shutdown and exits without touching corrupt bytes. Successful merges retain unknown keys. |
+| Recover from a failed close save (verified) | Four new regressions passed in both profiles. Windows fixture runs confirmed Retry, Cancel, Escape, repeated close and explicit discard. Invalid bytes survived. Retry after a temporary obstruction saved the edit and retained an unknown field. |
 | Load player and patch independently | Let identity succeed and the first patch fetch fail. Retry the metadata on a bounded schedule or explicit Counter Retry. Recover without reconnecting, keep the player, reject stale generations and request matchups only with a valid patch. |
 | Surface automation outcomes | Emit structured events keyed by session, relevant game and action. Deduplicate repeated failures and clear on recovery or session change. Exercise accept, immediate pick/ban, swaps and chat alongside existing bench and late feedback. Recheck state before bounded safe retries. On an ambiguous chat POST, mark delivery unconfirmed and prevent automatic replay, following the precedent in `reports.rs`. |
 | Validate bot levels | Use the advertised set in the UI and `Job::AddBot`. Verify supported, rejected, missing and explicitly empty lists. Send no POST for unsupported levels. Restrict any justified legacy fallback to omitted metadata. |

@@ -2,6 +2,7 @@ use crate::champ_select::{Action as Draft, Panel as DraftPanel};
 use crate::controls::Action;
 use crate::game::{Action as Lobby, POSITIONS};
 use crate::palette;
+use crate::preferences::{CloseAction, SaveState};
 use crate::private_room::RoomMode;
 use crate::stats::{self, Job, Model};
 use imgui::{StyleColor, TableFlags as T, Ui, WindowFlags};
@@ -92,6 +93,46 @@ fn status(ui: &Ui, message: &str) {
     };
     let _color = ui.push_style_color(StyleColor::Text, color);
     ui.text_wrapped(message);
+}
+
+// Draw instead of the tabs so a previous popup, disabled group or input losing
+// focus cannot intercept the decision or trigger another preference write.
+pub fn save_failure(ui: &Ui, error: &str, open: bool) -> Option<CloseAction> {
+    const TITLE: &str = "Settings could not be saved";
+    if open {
+        ui.open_popup(TITLE);
+    }
+    let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([16., 12.]));
+    let _spacing = ui.push_style_var(imgui::StyleVar::ItemSpacing([10., 10.]));
+    let _popup = ui
+        .modal_popup_config(TITLE)
+        .always_auto_resize(true)
+        .resizable(false)
+        .movable(false)
+        .begin_popup()?;
+    ui.child_window("##save_error").size([540., 84.]).build(|| {
+        let _color = ui.push_style_color(StyleColor::Text, palette::STATUS_ERROR);
+        ui.text_wrapped(error);
+    });
+    ui.text("Retry the save or cancel to return to the application.");
+    ui.text("Exiting without saving will lose unsaved preference changes.");
+    ui.separator();
+    let retry = ui.button_with_size("Retry save", [120., 28.]);
+    ui.same_line();
+    let cancel = ui.button_with_size("Cancel", [120., 28.]);
+    ui.set_item_default_focus();
+    ui.same_line_with_pos(376.);
+    let discard = ui.button_with_size("Exit without saving", [180., 28.]);
+    if cancel || ui.is_key_pressed_no_repeat(imgui::Key::Escape) {
+        ui.close_current_popup();
+        Some(CloseAction::Cancel)
+    } else if retry {
+        Some(CloseAction::Retry)
+    } else if discard {
+        Some(CloseAction::Discard)
+    } else {
+        None
+    }
 }
 
 fn section(ui: &Ui, label: &str) {
@@ -1358,7 +1399,7 @@ pub struct View {
     pub reset_window: bool,
     pub capture_request: Option<bool>,
     pub local_status: String,
-    pub preferences_error: String,
+    pub saves: SaveState,
     pub client_request: Option<u32>,
     cleanup_pending: Option<bool>,
     install_initialized: bool,
@@ -1389,6 +1430,18 @@ pub struct View {
     detail_scrollbar: bool,
 }
 impl View {
+    pub fn reset_session(&mut self) {
+        self.ready.clear_session();
+        *self = Self {
+            prefs: std::mem::take(&mut self.prefs),
+            saves: std::mem::take(&mut self.saves),
+            local_status: std::mem::take(&mut self.local_status),
+            clients: std::mem::take(&mut self.clients),
+            ready: std::mem::take(&mut self.ready),
+            ..Self::default()
+        };
+    }
+
     pub fn preview_counter(
         &mut self,
         request: crate::counter::Request,
@@ -2383,7 +2436,7 @@ impl View {
                 let [x, y] = ui.cursor_pos();
                 ui.set_cursor_pos([x, y - 2.]);
                 ui.separator();
-                status(ui, &self.preferences_error);
+                status(ui, &self.saves.error);
                 if let Some(_tabs) = ui.tab_bar("##tabs") {
                     if !model.connected {
                         if let Some(_tab) = ui.tab_item("Launch") {

@@ -23,6 +23,7 @@ mod ui;
 mod windows_ops;
 
 use imgui_winit_support::{HiDpiMode, WinitPlatform};
+use preferences::CloseAction;
 use stats::{Job, Model, Service};
 use std::{
     num::NonZeroU32,
@@ -363,8 +364,14 @@ fn counter_probe() -> lcu::Result<()> {
     Ok(())
 }
 
+enum WindowMode {
+    Normal,
+    Smoke,
+    PreferencesTest,
+}
+
 fn run_window(
-    smoke: bool,
+    mode: WindowMode,
     continuous: bool,
     capture: Option<String>,
     capture_game: bool,
@@ -373,7 +380,10 @@ fn run_window(
     font_cache: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let launched = Instant::now();
+    let smoke = matches!(mode, WindowMode::Smoke);
+    let offline = matches!(mode, WindowMode::PreferencesTest);
     let remember_preferences = !smoke && capture.is_none();
+    let live = remember_preferences && !offline;
     let (prefs, preferences_error) = if remember_preferences {
         match preferences::Preferences::try_load() {
             Ok(prefs) => (prefs, String::new()),
@@ -396,7 +406,7 @@ fn run_window(
         .with_visible(false);
     let mut graphics = graphics::Graphics::new(&loop_, attributes, opengl, font_cache)?;
     let (renderer, imgui, window) = graphics.parts();
-    if smoke || capture.is_some() {
+    if !live {
         println!("Renderer: {}", renderer.name());
     }
     let mut platform = WinitPlatform::new(imgui);
@@ -415,7 +425,7 @@ fn run_window(
     let honor_events = proxy.clone();
     let counter_events = proxy.clone();
     let (counter_tx, counter_rx) = mpsc::channel::<counter::Request>();
-    let counter_worker = (!smoke && capture.is_none()).then(|| {
+    let counter_worker = live.then(|| {
         std::thread::spawn(move || {
             let mut service = counter::Service::default();
             while let Ok(mut request) = counter_rx.recv() {
@@ -432,7 +442,7 @@ fn run_window(
             }
         })
     });
-    let ready_worker = (!smoke && capture.is_none()).then(|| {
+    let ready_worker = live.then(|| {
         std::thread::spawn(move || {
             ready::run(
                 ready_rx,
@@ -451,7 +461,7 @@ fn run_window(
             )
         })
     });
-    let worker = capture.is_none().then(|| {
+    let worker = (capture.is_none() && !offline).then(|| {
         std::thread::spawn(move || {
             let mut lcu = lcu::Lcu::new(lcu::lockfile());
             let mut stats = Service::with_close_flag(worker_closing);
@@ -612,7 +622,7 @@ fn run_window(
     let mut view = ui::View::default();
     view.prefs = prefs;
     view.ready = view.prefs.game.clone();
-    view.preferences_error = preferences_error;
+    view.saves.error = preferences_error;
     if capture_game {
         model.game.honor_targets = vec![
             ("premade-a".into(), "Premade One#TR1".into()),
@@ -702,11 +712,11 @@ fn run_window(
     }
     let mut ready_settings = ready::Config::default();
     let mut automation_connected = false;
-    let mut save_preferences_at = None;
-    if !smoke && capture.is_none() && view.prefs.stream_proof {
+    let mut open_recovery = false;
+    if live && view.prefs.stream_proof {
         let _ = windows_ops::capture_exclusion(window, true);
     }
-    if !smoke && capture.is_none() && view.prefs.auto_rename {
+    if live && view.prefs.auto_rename {
         view.local_status = windows_ops::rename_executable()
             .map(|path| format!("Executable renamed to {}", path.display()))
             .unwrap_or_else(|error| error);
@@ -719,9 +729,8 @@ fn run_window(
     let mut smoke_jobs = std::collections::VecDeque::from([Job::History, Job::People]);
     let mut smoke_idle_until = None;
     let mut smoke_frames = None;
-    let success = std::rc::Rc::new(std::cell::Cell::new(!smoke && capture.is_none()));
+    let success = std::rc::Rc::new(std::cell::Cell::new(remember_preferences));
     let passed = success.clone();
-    let mut exiting = false;
     let mut settle_frames = 1u8;
     let mut checked_patch = String::new();
     let mut display_patch = String::new();
@@ -732,6 +741,14 @@ fn run_window(
 
     #[allow(deprecated)]
     loop_.run(move |event, target| {
+        if matches!(event, Event::LoopExiting) {
+            closing.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        if target.exiting() || view.saves.exiting() {
+            return;
+        }
+        let mut close_action = None;
         let (renderer, imgui, window) = graphics.parts();
         platform.handle_event(imgui.io_mut(), window, &event);
         match event {
@@ -929,18 +946,7 @@ fn run_window(
                     || model.player.puuid != next.player.puuid;
                 if model.generation != next.generation {
                     pending_report = None;
-                    let prefs = std::mem::take(&mut view.prefs);
-                    let local_status = std::mem::take(&mut view.local_status);
-                    let preferences_error = std::mem::take(&mut view.preferences_error);
-                    let clients = std::mem::take(&mut view.clients);
-                    let mut ready = std::mem::take(&mut view.ready);
-                    ready.clear_session();
-                    view = ui::View::default();
-                    view.prefs = prefs;
-                    view.local_status = local_status;
-                    view.preferences_error = preferences_error;
-                    view.clients = clients;
-                    view.ready = ready;
+                    view.reset_session();
                     loading = None;
                 }
                 if connection_changed {
@@ -959,11 +965,7 @@ fn run_window(
                 } else {
                     1
                 };
-                if !smoke
-                    && capture.is_none()
-                    && !next.patch.is_empty()
-                    && checked_patch != next.patch
-                {
+                if live && !next.patch.is_empty() && checked_patch != next.patch {
                     checked_patch = next.patch.clone();
                     display_patch.clear();
                     let prefix = checked_patch.clone();
@@ -1003,19 +1005,8 @@ fn run_window(
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if remember_preferences {
-                    view.prefs.game = view.ready.saved();
-                    if let Err(error) = view.prefs.save() {
-                        view.preferences_error = error;
-                        window.request_redraw();
-                        return;
-                    }
-                }
-                save_preferences_at = None;
-                closing.store(true, std::sync::atomic::Ordering::Relaxed);
-                target.exit();
+                close_action = Some(CloseAction::Request);
             }
-            Event::LoopExiting => closing.store(true, std::sync::atomic::Ordering::Relaxed),
             Event::WindowEvent {
                 event: WindowEvent::Resized(size),
                 ..
@@ -1036,7 +1027,7 @@ fn run_window(
                         && view.prefs.window_size != next_size
                     {
                         view.prefs.window_size = next_size;
-                        save_preferences_at = Some(Instant::now() + Duration::from_millis(500));
+                        view.saves.schedule(Instant::now());
                     }
                 }
                 window.request_redraw();
@@ -1059,7 +1050,18 @@ fn run_window(
                 let ui = imgui.frame();
                 let was_misc_visible = view.misc_visible;
                 let was_process_menu_open = view.process_menu_open;
-                if let Some(job) = view.draw(
+                if view.saves.pending() {
+                    close_action =
+                        ui::save_failure(ui, &view.saves.error, std::mem::take(&mut open_recovery));
+                } else if offline {
+                    // No client controls or jobs are reachable in the isolated fixture.
+                    ui.window("Offline preferences test")
+                        .size([650., 160.], imgui::Condition::Always)
+                        .build(|| {
+                            ui.checkbox("Launch client without admin", &mut view.prefs.no_admin);
+                            ui.text_wrapped(&view.saves.error);
+                        });
+                } else if let Some(job) = view.draw(
                     ui,
                     &model,
                     loading,
@@ -1092,8 +1094,7 @@ fn run_window(
                     view.misc_visible && !smoke,
                     std::sync::atomic::Ordering::Relaxed,
                 );
-                if capture.is_none()
-                    && !smoke
+                if live
                     && view.misc_visible
                     && (!was_misc_visible || (view.process_menu_open && !was_process_menu_open))
                     && !client_scan_running
@@ -1119,14 +1120,17 @@ fn run_window(
                     let settings = view.ready.saved();
                     if view.prefs.game != settings {
                         view.prefs.game = settings;
-                        save_preferences_at = Some(Instant::now() + Duration::from_millis(500));
+                        view.saves.schedule(Instant::now());
                     }
                 }
                 if std::mem::take(&mut view.reset_window) {
                     let _ = window
                         .request_inner_size(PhysicalSize::<u32>::from(preferences::DEFAULT_WINDOW));
                 }
-                if let Some(enabled) = view.capture_request.take() {
+                if live
+                    && !view.saves.pending()
+                    && let Some(enabled) = view.capture_request.take()
+                {
                     view.local_status = match windows_ops::capture_exclusion(window, enabled) {
                         Ok(()) => {
                             view.prefs.stream_proof = enabled;
@@ -1209,9 +1213,6 @@ fn run_window(
                 window.request_redraw();
             }
             Event::AboutToWait => {
-                if exiting {
-                    return;
-                }
                 if !view.ready.report_review {
                     pending_report = None;
                 }
@@ -1233,12 +1234,8 @@ fn run_window(
                         pending.due = Instant::now() + Duration::from_millis(250);
                     }
                 }
-                if save_preferences_at.is_some_and(|due| Instant::now() >= due) {
-                    save_preferences_at = None;
-                    view.preferences_error = view.prefs.save().err().unwrap_or_default();
-                    if !view.preferences_error.is_empty() {
-                        window.request_redraw();
-                    }
+                if view.saves.autosave(Instant::now(), || view.prefs.save()) {
+                    window.request_redraw();
                 }
                 if smoke
                     && (launched.elapsed() >= Duration::from_secs(25)
@@ -1249,7 +1246,6 @@ fn run_window(
                         frame_count.saturating_sub(smoke_frames.unwrap_or(0))
                     );
                     passed.set(smoke_idle_until.is_some() && frame_count > 0);
-                    exiting = true;
                     target.exit();
                 } else if continuous {
                     let next = frame_time + Duration::from_micros(16_667);
@@ -1270,7 +1266,7 @@ fn run_window(
                 } else {
                     target.set_control_flow(ControlFlow::Wait);
                 }
-                if let Some(due) = save_preferences_at
+                if let Some(due) = view.saves.deadline()
                     && match target.control_flow() {
                         ControlFlow::Wait => true,
                         ControlFlow::WaitUntil(other) => due < other,
@@ -1294,6 +1290,24 @@ fn run_window(
                 }
             }
             _ => {}
+        }
+        if let Some(action) = close_action {
+            let was_pending = view.saves.pending();
+            view.saves.close(action, || {
+                if !remember_preferences {
+                    return Ok(());
+                }
+                view.prefs.game = view.ready.saved();
+                view.prefs.save()
+            });
+            if view.saves.exiting() {
+                closing.store(true, std::sync::atomic::Ordering::Relaxed);
+                target.exit();
+            } else {
+                open_recovery |= !was_pending && view.saves.pending();
+                settle_frames = 2;
+                window.request_redraw();
+            }
         }
     })?;
     if let Some(worker) = worker {
@@ -1331,7 +1345,36 @@ fn main() {
             }
         }
     }
-    let result = if args.iter().any(|arg| arg == "--private-room-smoke") {
+    let result = if args.iter().any(|arg| arg == "--preferences-test") {
+        // Require an explicit child-process sandbox before resolving any preferences.
+        let isolated = std::env::var_os("APPDATA")
+            .map(std::path::PathBuf::from)
+            .is_some_and(|path| {
+                path.is_absolute()
+                    && path.is_dir()
+                    && path.ends_with("fixture-appdata")
+                    && path.canonicalize().is_ok_and(|root| {
+                        root.ends_with("fixture-appdata")
+                            && std::fs::canonicalize("fixture-appdata").as_ref().ok() == Some(&root)
+                    })
+            });
+        if args.len() != 1 || !isolated {
+            Err(
+                "Run --preferences-test alone with APPDATA set to ./fixture-appdata (absolute)"
+                    .into(),
+            )
+        } else {
+            run_window(
+                WindowMode::PreferencesTest,
+                false,
+                None,
+                false,
+                false,
+                false,
+                false,
+            )
+        }
+    } else if args.iter().any(|arg| arg == "--private-room-smoke") {
         private_room::smoke().map_err(Into::into)
     } else if args.iter().any(|arg| arg == "--counter-probe") {
         counter_probe().map_err(Into::into)
@@ -1356,7 +1399,11 @@ fn main() {
         .map_err(Into::into)
     } else {
         run_window(
-            args.iter().any(|arg| arg == "--smoke"),
+            if args.iter().any(|arg| arg == "--smoke") {
+                WindowMode::Smoke
+            } else {
+                WindowMode::Normal
+            },
             args.iter().any(|arg| arg == "--continuous"),
             args.windows(2)
                 .find(|pair| {
