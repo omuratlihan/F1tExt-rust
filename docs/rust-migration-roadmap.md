@@ -39,13 +39,21 @@ checkpointed at `d75b103ff5635e3e1673c007765eb0fc53ae9fef`.
 Both profiles passed all 83 previous tests and seven new regressions.
 Direct3D 11 checks covered automatic and manual patch recovery, the Stats
 layout and the Phase 1.1 preference decisions using isolated fixtures.
-The next focused change is session-scoped feedback for automation failures.
+The verified files were checkpointed locally at
+`d1801aea5c88c290bfec6a8c01e264c3c970ecce`.
+
+**[Phase 1.3](phase1.3-automation-error-recovery.md) passed locally on the working tree.**
+Debug and release each passed 90 previous tests and 14 new regressions.
+Nine offline Direct3D 11 captures covered distinct automation outcomes,
+including a lost response and an obsolete rejection. The Stats layout,
+preferences recovery and patch recovery checks passed again.
+The next focused change is server-advertised bot difficulty validation.
 
 | Change | Behavioral evidence |
 | --- | --- |
 | Recover from a failed close save (verified) | Four new regressions passed in both profiles. Windows fixture runs confirmed Retry, Cancel, Escape, repeated close and explicit discard. Invalid bytes survived. Retry after a temporary obstruction saved the edit and retained an unknown field. |
 | Load player and patch independently (verified) | A failed patch read retained the player and statistics. Both timed and manual retries recovered the selected matchup in the same session. Controlled late replies could not overwrite newer metadata or results. |
-| Surface automation outcomes | Emit structured events keyed by session, relevant game and action. Deduplicate repeated failures and clear on recovery or session change. Exercise accept, immediate pick/ban, swaps and chat alongside existing bench and late feedback. Recheck state before bounded safe retries. On an ambiguous chat POST, mark delivery unconfirmed and prevent automatic replay, following the precedent in `reports.rs`. |
+| Surface automation outcomes (verified offline) | Distinguish HTTP acknowledgement from observed effect and unknown outcome. Keep accept, immediate and late pick/ban, swap, bench and chat receipts scoped to the operation. Reject stale updates. A simulated lost reply did not repeat the same write. Later configured chat slots remained eligible. |
 | Validate bot levels | Use the advertised set in the UI and `Job::AddBot`. Verify supported, rejected, missing and explicitly empty lists. Send no POST for unsupported levels. Restrict any justified legacy fallback to omitted metadata. |
 | Report capture exclusion accurately | Keep the desired preference separate from the result for this window. Simulate Win32 rejection at startup and a successful retry. Show the failure and never indicate protection before success. |
 

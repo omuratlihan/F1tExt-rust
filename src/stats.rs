@@ -119,6 +119,7 @@ pub struct Model {
     pub draft: crate::champ_select::Panel,
     pub reports: crate::reports::Model,
     pub generation: u64,
+    pub binding: crate::lcu::Binding,
     pub connected: bool,
     pub player: Person,
     pub matches: Vec<Match>,

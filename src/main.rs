@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod automation;
+mod automation_fixture;
 mod builds;
 mod champ_select;
 mod client_performance;
@@ -53,7 +55,7 @@ enum Update {
     },
     Honor(String),
     Bench(champ_select::BenchChoice, String),
-    LateDraft(Option<u64>, champ_select::Completion),
+    Automation(Option<automation::Update>),
     Postgame(postgame::Update),
     ReportData {
         generation: u64,
@@ -387,6 +389,7 @@ enum WindowMode {
     Smoke,
     PreferencesTest,
     PatchTest,
+    AutomationTest(String),
 }
 
 fn run_window(
@@ -444,7 +447,7 @@ fn run_window(
     let poll_misc = misc_visible.clone();
     let closing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_closing = closing.clone();
-    let (ready_tx, ready_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = ready::channel(closing.clone());
     let honor_events = proxy.clone();
     let counter_events = proxy.clone();
     let (counter_tx, counter_rx) = mpsc::channel::<(u64, counter::Request)>();
@@ -476,9 +479,7 @@ fn run_window(
                 |choice, status| {
                     let _ = honor_events.send_event(Update::Bench(choice, status));
                 },
-                |game, status| {
-                    let _ = honor_events.send_event(Update::LateDraft(game, status));
-                },
+                |update| honor_events.send_event(Update::Automation(update)).is_ok(),
                 |update| {
                     let _ = honor_events.send_event(Update::Postgame(update));
                 },
@@ -502,6 +503,7 @@ fn run_window(
                 if seen != Some((lcu.generation, connected)) {
                     seen = Some((lcu.generation, connected));
                     stats.reset(lcu.generation, connected);
+                    stats.model.binding = lcu.binding();
                     next_identity = Instant::now();
                     next_invites = Instant::now();
                     misc_prefetched = false;
@@ -747,6 +749,10 @@ fn run_window(
             view.preview_counter(request, result);
         }
     }
+    if let WindowMode::AutomationTest(case) = &mode {
+        automation_fixture::capture(case, &mut model, &mut view)?;
+        view.display_patch = "Offline fixture".into();
+    }
     let mut fixture_failed = false;
     let mut ready_settings = ready::Config::default();
     let mut automation_connected = false;
@@ -804,9 +810,7 @@ fn run_window(
                         if model.generation == generation {
                             if draft.phase != "ChampSelect" || draft.game != model.draft.game {
                                 view.clear_counter();
-                            }
-                            if draft.phase != "ChampSelect" {
-                                view.late_status = None;
+                                view.bench_status.clear();
                             }
                             if draft.phase == "InProgress" {
                                 view.honor_status.clear();
@@ -943,18 +947,24 @@ fn run_window(
                     Update::Bench(choice, status) => {
                         if view.ready.draft.bench == Some(choice) {
                             view.ready.draft.bench = None;
-                            view.bench_status = status;
+                            if model.draft.phase == "ChampSelect" && model.draft.game == choice.game
+                            {
+                                view.bench_status = status;
+                            }
                             window.request_redraw();
                         }
                         return;
                     }
-                    Update::LateDraft(game, status) => {
-                        let outcome = Some((game, status));
-                        if model.connected && view.late_status != outcome {
-                            view.late_status = outcome;
-                            if view.game_visible {
-                                window.request_redraw();
+                    Update::Automation(update) => {
+                        let changed = match update {
+                            Some(update) => automation_connected && view.automation.receive(update),
+                            None => {
+                                view.automation.stopped = true;
+                                true
                             }
+                        };
+                        if changed && view.game_visible {
+                            window.request_redraw();
                         }
                         return;
                     }
@@ -983,6 +993,7 @@ fn run_window(
                 }
                 view.sync_patch(&model, &next);
                 if connection_changed {
+                    view.bench_status.clear();
                     view.ready.clear_session();
                     automation_connected = next.connected && !next.player.puuid.is_empty();
                     ready_settings = if automation_connected {
@@ -991,7 +1002,9 @@ fn run_window(
                         ready::Config::default()
                     };
                     ready_settings.session_generation = next.generation;
-                    let _ = ready_tx.send(ready_settings.clone());
+                    if live {
+                        ready_tx.configure(&ready_settings, &next, &mut view);
+                    }
                 }
                 settle_frames = if model.connected != next.connected {
                     2
@@ -1152,7 +1165,9 @@ fn run_window(
                 runtime_settings.session_generation = model.generation;
                 if runtime_settings != ready_settings {
                     ready_settings = runtime_settings;
-                    let _ = ready_tx.send(ready_settings.clone());
+                    if live {
+                        ready_tx.configure(&ready_settings, &model, &mut view);
+                    }
                 }
                 if remember_preferences {
                     let settings = view.ready.saved();
@@ -1184,10 +1199,11 @@ fn run_window(
                     view.local_status = match lcu::select_process(pid) {
                         Ok(()) => {
                             view.reset_patch();
+                            view.bench_status.clear();
                             view.ready.clear_session();
                             automation_connected = false;
                             ready_settings = ready::Config::default();
-                            let _ = ready_tx.send(ready_settings.clone());
+                            ready_tx.configure(&ready_settings, &model, &mut view);
                             "Switching client...".into()
                         }
                         Err(error) => error,
@@ -1409,7 +1425,21 @@ fn main() {
             }
         }
     }
-    let result = if args.iter().any(|arg| arg == "--patch-test") {
+    let result = if args.iter().any(|arg| arg == "--capture-automation") {
+        if args.len() != 3 || args[0] != "--capture-automation" || !args[2].ends_with(".ppm") {
+            Err("Use --capture-automation CASE output.ppm".into())
+        } else {
+            run_window(
+                WindowMode::AutomationTest(args[1].clone()),
+                false,
+                Some(args[2].clone()),
+                true,
+                false,
+                false,
+                false,
+            )
+        }
+    } else if args.iter().any(|arg| arg == "--patch-test") {
         if args.len() != 1 {
             Err("Run --patch-test alone".into())
         } else {

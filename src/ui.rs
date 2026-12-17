@@ -444,6 +444,7 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
         "Blue/Red Side notification",
         &mut view.ready.draft.side_notification,
     );
+    automation_status(ui, &m.draft, &view.automation);
     ui.separator();
     if let Some(draft_job) = draft_controls(ui, &m.draft, view) {
         job = Some(draft_job);
@@ -528,6 +529,38 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
     job
 }
 
+fn automation_status(ui: &Ui, panel: &DraftPanel, monitor: &crate::automation::Monitor) {
+    use crate::automation::Outcome;
+    if monitor.stopped {
+        ui.text_colored(
+            palette::STATUS_ERROR,
+            "Automation worker unavailable. Check pending actions in the client.",
+        );
+        return;
+    }
+    let feedback = &monitor.feedback;
+    if !feedback.visible(panel) {
+        return;
+    }
+    if let Some(problem) = feedback.problem {
+        ui.text_colored(palette::STATUS_ERROR, problem);
+    }
+    for line in &feedback.lines {
+        if let Some((index, id)) = line.action
+            && panel.local_actions[index].is_some_and(|active| active != id)
+        {
+            continue;
+        }
+        let color = match line.outcome {
+            Outcome::Confirmed => palette::STATUS_SUCCESS,
+            Outcome::Waiting | Outcome::Acknowledged => palette::STATUS,
+            Outcome::Rejected(_) | Outcome::NotSent(_) => palette::STATUS_ERROR,
+            Outcome::Unknown(_) | Outcome::HttpUnknown(_) => palette::PENDING,
+        };
+        ui.text_colored(color, line.text(&panel.champions));
+    }
+}
+
 fn draft_controls(ui: &Ui, panel: &DraftPanel, view: &mut View) -> Option<Job> {
     let config = &mut view.ready.draft;
     let mut action = None;
@@ -557,19 +590,6 @@ fn draft_controls(ui: &Ui, panel: &DraftPanel, view: &mut View) -> Option<Job> {
                 &panel.phase
             }
         ));
-    }
-    if panel.active
-        && let Some((game, outcome)) = &view.late_status
-        && *game == panel.game
-    {
-        let status = format!("| {}", outcome.late_message(&panel.champions));
-        let right = ui.cursor_screen_pos()[0] + ui.content_region_avail()[0];
-        if ui.item_rect_max()[0] + ui.clone_style().item_spacing[0] + ui.calc_text_size(&status)[0]
-            <= right
-        {
-            ui.same_line();
-        }
-        ui.text_disabled(status);
     }
     let width = ui.io().display_size[0] + 15.;
     for (index, (kind, auto, button, late)) in [
@@ -1402,7 +1422,7 @@ pub struct View {
     report_selection: std::collections::HashSet<String>,
     report_game: u64,
     pub bench_status: String,
-    pub late_status: Option<(Option<u64>, crate::champ_select::Completion)>,
+    pub automation: crate::automation::Monitor,
     queue: u64,
     bot_id: u64,
     bots_requested: Option<std::time::Instant>,
@@ -1467,6 +1487,7 @@ impl View {
         if crate::patch::context_changed(previous, next) {
             self.reset_patch();
         } else if previous.draft.game != next.draft.game || next.draft.phase != "ChampSelect" {
+            self.bench_status.clear();
             self.clear_counter();
         }
     }

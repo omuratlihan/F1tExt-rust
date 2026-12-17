@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Weak},
     time::Duration,
 };
 
@@ -129,11 +130,28 @@ pub fn detect_league_installation() -> Option<PathBuf> {
         })
 }
 
+// A worker must match the stats client's actual session, not its independent
+// generation counter. This handle neither copies nor keeps a credential alive.
+#[derive(Clone, Default)]
+pub struct Binding(Weak<Session>);
+
+impl Binding {
+    pub fn matches(&self, client: &Lcu) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|owner| client.session.as_ref() == Some(&owner))
+    }
+
+    pub fn active(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
+
 pub struct Lcu {
     path: PathBuf,
     riot: bool,
     process: Option<u32>,
-    session: Option<Session>,
+    session: Option<Arc<Session>>,
     http: Option<Client>,
     pub generation: u64,
     pub requests: u64,
@@ -150,6 +168,15 @@ pub(crate) struct MockRequest {
 }
 
 impl Lcu {
+    pub fn binding(&self) -> Binding {
+        Binding(
+            self.session
+                .as_ref()
+                .map(Arc::downgrade)
+                .unwrap_or_default(),
+        )
+    }
+
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
@@ -221,9 +248,9 @@ impl Lcu {
                 .ok()
                 .map(|(port, token)| Session { pid, port, token })
         };
-        if self.session != current {
+        if self.session.as_deref() != current.as_ref() {
             self.generation += 1;
-            self.session = current;
+            self.session = current.map(Arc::new);
             self.http = None;
         }
         if self.session.is_some() && self.http.is_none() {
@@ -263,6 +290,39 @@ impl Lcu {
             assert_eq!(body, step.body.as_ref());
             return step.result;
         }
+        let response = self
+            .prepare(generation, method, endpoint, body)?
+            .send()
+            .map_err(|error| {
+                if error.is_timeout() {
+                    "Client request timed out"
+                } else {
+                    "Client request failed"
+                }
+            })?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Client returned HTTP {}",
+                response.status().as_u16()
+            ));
+        }
+        let bytes = response
+            .bytes()
+            .map_err(|_| "Could not read client response")?;
+        if bytes.is_empty() {
+            Ok(Value::Null)
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid client response".into())
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        generation: u64,
+        method: reqwest::Method,
+        endpoint: &str,
+        body: Option<&Value>,
+    ) -> Result<reqwest::blocking::RequestBuilder> {
         if !self.refresh()? || generation != self.generation {
             return Err("Client connection changed".into());
         }
@@ -299,33 +359,62 @@ impl Lcu {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = request.send().map_err(|error| {
-            if error.is_timeout() {
-                "Client request timed out"
-            } else {
-                "Client request failed"
-            }
-        })?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "Client returned HTTP {}",
-                response.status().as_u16()
-            ));
+        Ok(request)
+    }
+
+    // These mutations consume only the HTTP acknowledgement. A body cannot
+    // prove the effect, and a missing body must never cause another write.
+    pub fn automate(
+        &mut self,
+        generation: u64,
+        method: reqwest::Method,
+        endpoint: &str,
+        body: Option<&Value>,
+        current: &dyn Fn() -> bool,
+    ) -> Option<crate::automation::Outcome> {
+        use crate::automation::Outcome;
+        let Ok(request) = self.prepare(generation, method, endpoint, body) else {
+            return Some(Outcome::NotSent("client unavailable or changed"));
+        };
+        if !current() {
+            return None;
         }
-        let bytes = response
-            .bytes()
-            .map_err(|_| "Could not read client response")?;
-        if bytes.is_empty() {
-            Ok(Value::Null)
-        } else {
-            serde_json::from_slice(&bytes).map_err(|_| "Invalid client response".into())
-        }
+        Some(match request.send() {
+            Ok(response) => Outcome::http(response.status().as_u16()),
+            Err(error) if error.is_timeout() => Outcome::Unknown("timeout"),
+            Err(_) => Outcome::Unknown("transport error"),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Session;
+
+    #[test]
+    fn worker_ownership_requires_the_same_live_client_even_if_generation_numbers_agree() {
+        use super::{Arc, Lcu, PathBuf};
+        let session = || {
+            Arc::new(Session {
+                pid: 7,
+                port: 1234,
+                token: String::new(),
+            })
+        };
+        let mut stats = Lcu::new(PathBuf::new());
+        stats.session = Some(session());
+        let binding = stats.binding();
+        let mut worker = Lcu::new(PathBuf::new());
+        worker.session = Some(session());
+        worker.generation = 20;
+        assert!(binding.matches(&worker));
+        worker.generation = stats.generation;
+        Arc::get_mut(worker.session.as_mut().unwrap()).unwrap().pid = 8;
+        assert!(!binding.matches(&worker));
+        worker.session = Some(session());
+        stats.session = None;
+        assert!(!binding.active() && !binding.matches(&worker));
+    }
 
     #[test]
     fn detects_riot_install_paths_from_metadata() {
