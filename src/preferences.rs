@@ -536,6 +536,43 @@ mod tests {
     }
 
     #[test]
+    fn capture_preference_round_trips_without_runtime_evidence() {
+        use crate::capture::{Outcome, State};
+        let folder = ConfigFolder::new();
+        let path = folder.path();
+        fs::write(
+            folder.0.join("F1tRust/config.json"),
+            br#"{"stream_proof":true}"#,
+        )
+        .unwrap();
+        fs::write(&path, br#"{"future":{"keep":true}}"#).unwrap();
+        let mut prefs = Preferences::load_from(&path).unwrap();
+        assert!(prefs.stream_proof);
+        let mut capture = State::startup(prefs.stream_proof, |_| Outcome::Windows {
+            set: Err(5),
+            read: Err(87),
+        });
+        assert!(capture.warning().is_some());
+        assert_eq!(fs::read(&path).unwrap(), br#"{"future":{"keep":true}}"#);
+        prefs.save_to(&path).unwrap();
+        let mut expected = read_config(&path).unwrap();
+        assert_eq!(expected["streamProof"], true);
+        assert_eq!(expected["future"]["keep"], true);
+        let removed = Outcome::Windows {
+            set: Ok(()),
+            read: Err(87),
+        };
+        assert!(capture.change(&mut prefs.stream_proof, false, removed));
+        prefs.save_to(&path).unwrap();
+        expected["streamProof"] = json!(false);
+        assert_eq!(read_config(&path).unwrap(), expected);
+        assert!(!Preferences::load_from(&path).unwrap().stream_proof);
+        assert!(!capture.change(&mut prefs.stream_proof, true, Outcome::NoWindow));
+        prefs.save_to(&path).unwrap();
+        assert_eq!(read_config(&path).unwrap(), expected);
+    }
+
+    #[test]
     fn first_close_saves_once_and_ignores_queued_events() {
         let folder = ConfigFolder::new();
         let path = folder.path();

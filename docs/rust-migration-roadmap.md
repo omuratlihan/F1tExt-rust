@@ -55,7 +55,16 @@ Both profiles passed 104 previous tests and ten new regressions.
 An isolated Direct3D 11 window exercised the bot controls. One valid click
 produced one simulated POST. Invalid levels and obsolete lobbies produced
 none. Stats, preferences, patch recovery and all nine automation checks
-passed again. The next focused change is capture exclusion startup feedback.
+passed again. The verified files were checkpointed locally at
+`840de6774a1133a05a800e5017ae793cbfcad909`.
+
+**[Phase 1.5](phase1.5-capture-exclusion-state.md) passed locally on the working tree.**
+Settings separates the Windows capture preference, the result of the last
+request and the value Windows returned for this window. Both profiles passed
+the 114 prior tests and nine new regressions. Five isolated Settings cases
+used simulated responses. A read-only Windows check observed the untouched
+window. Capture effectiveness remains untested. The next focused milestone
+is Phase 1.6, a review of the Honor and postgame protocol.
 
 | Change | Behavioral evidence |
 | --- | --- |
@@ -63,7 +72,7 @@ passed again. The next focused change is capture exclusion startup feedback.
 | Load player and patch independently (verified) | A failed patch read retained the player and statistics. Both timed and manual retries recovered the selected matchup in the same session. Controlled late replies could not overwrite newer metadata or results. |
 | Surface automation outcomes (verified offline) | Distinguish HTTP acknowledgement from observed effect and unknown outcome. Keep accept, immediate and late pick/ban, swap, bench and chat receipts scoped to the operation. Reject stale updates. A simulated lost reply did not repeat the same write. Later configured chat slots remained eligible. |
 | Validate bot levels (verified offline) | Filter by the selected bot's exact advertised levels and recheck the current lobby and catalog before POST. Missing, empty and invalid metadata grant no support. A stale job cannot reuse a refreshed catalog. |
-| Report capture exclusion accurately | Keep the desired preference separate from the result for this window. Simulate Win32 rejection at startup and a successful retry. Show the failure and never indicate protection before success. |
+| Report capture exclusion accurately (verified offline) | Show startup rejection, missing readback, differing values and failed removal. A user can request removal even if the preference is already unchecked. No background retries. |
 
 Before changing Honor, establish how the protocol distinguishes a provisional
 empty ballot from a terminal zero-vote game. Preserve the test where allies

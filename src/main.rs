@@ -3,6 +3,7 @@
 mod automation;
 mod automation_fixture;
 mod builds;
+mod capture;
 mod champ_select;
 mod client_performance;
 mod clipboard;
@@ -390,6 +391,7 @@ enum WindowMode {
     PreferencesTest,
     PatchTest,
     BotTest,
+    CaptureTest(capture::Fixture),
     AutomationTest(String),
 }
 
@@ -408,9 +410,14 @@ fn run_window(
     let patch_test = matches!(mode, WindowMode::PatchTest);
     let bot_test = matches!(mode, WindowMode::BotTest);
     let mut bot_fixture = bot_test.then(private_room::fixture::Fixture::default);
-    let remember_preferences = !smoke && capture.is_none() && !patch_test && !bot_test;
+    let capture_fixture = match mode {
+        WindowMode::CaptureTest(case) => Some(case),
+        _ => None,
+    };
+    let remember_preferences =
+        capture.is_none() && matches!(mode, WindowMode::Normal | WindowMode::PreferencesTest);
     let live = remember_preferences && !offline;
-    let client_worker = capture.is_none() && !offline && !patch_test && !bot_test;
+    let client_worker = live || (smoke && capture.is_none());
     let (prefs, preferences_error) = if remember_preferences {
         match preferences::Preferences::try_load() {
             Ok(prefs) => (prefs, String::new()),
@@ -763,8 +770,18 @@ fn run_window(
     let mut ready_settings = ready::Config::default();
     let mut automation_connected = false;
     let mut open_recovery = false;
-    if live && view.prefs.stream_proof {
-        let _ = windows_ops::capture_exclusion(window, true);
+    // Bind evidence only after graphics initialization has selected its final window.
+    let apply_capture = move |window: &Window, enabled| match capture_fixture {
+        Some(case) => case.apply(enabled),
+        None => windows_ops::capture_exclusion(window, enabled),
+    };
+    if let Some(case) = capture_fixture {
+        view.prefs.stream_proof = case.preference();
+    }
+    if live || capture_fixture.is_some() {
+        view.capture = capture::State::startup(view.prefs.stream_proof, |enabled| {
+            apply_capture(window, enabled)
+        });
     }
     if live && view.prefs.auto_rename {
         view.local_status = windows_ops::rename_executable()
@@ -798,6 +815,17 @@ fn run_window(
         }
         let mut close_action = None;
         let (renderer, imgui, window) = graphics.parts();
+        if let Event::WindowEvent {
+            window_id,
+            event: WindowEvent::Destroyed,
+        } = &event
+        {
+            if *window_id == window.id() {
+                view.capture.invalidate();
+                target.exit();
+            }
+            return;
+        }
         platform.handle_event(imgui.io_mut(), window, &event);
         match event {
             Event::UserEvent(update) => {
@@ -1102,6 +1130,9 @@ fn run_window(
                 if view.saves.pending() {
                     close_action =
                         ui::save_failure(ui, &view.saves.error, std::mem::take(&mut open_recovery));
+                } else if capture_fixture.is_some() {
+                    view.capture_fixture(ui);
+                    passed.set(true);
                 } else if let Some(fixture) = &mut bot_fixture {
                     fixture.draw(ui, &mut view.bot_selection);
                     // The interactive harness separately verifies actions and POST counts.
@@ -1205,17 +1236,18 @@ fn run_window(
                     let _ = window
                         .request_inner_size(PhysicalSize::<u32>::from(preferences::DEFAULT_WINDOW));
                 }
-                if live
+                if (live || capture_fixture.is_some())
                     && !view.saves.pending()
-                    && let Some(enabled) = view.capture_request.take()
+                    && let Some(enabled) = view.capture.pending.take()
                 {
-                    view.local_status = match windows_ops::capture_exclusion(window, enabled) {
-                        Ok(()) => {
-                            view.prefs.stream_proof = enabled;
-                            view.prefs.save().err().unwrap_or_default()
-                        }
-                        Err(error) => error,
-                    };
+                    let outcome = apply_capture(window, enabled);
+                    if view
+                        .capture
+                        .change(&mut view.prefs.stream_proof, enabled, outcome)
+                        && live
+                    {
+                        view.saves.error = view.prefs.save().err().unwrap_or_default();
+                    }
                     window.request_redraw();
                 }
                 if let Some(pid) = view.client_request.take()
@@ -1450,7 +1482,24 @@ fn main() {
             }
         }
     }
-    let result = if args.iter().any(|arg| arg == "--bot-test") {
+    let result = if args.iter().any(|arg| arg == "--capture-state-test") {
+        if let [flag, name] = args.as_slice()
+            && flag == "--capture-state-test"
+            && let Some(case) = capture::Fixture::parse(name)
+        {
+            run_window(
+                WindowMode::CaptureTest(case),
+                false,
+                None,
+                false,
+                false,
+                false,
+                false,
+            )
+        } else {
+            Err("Use --capture-state-test off|rejected|unavailable|removal|mismatch".into())
+        }
+    } else if args.iter().any(|arg| arg == "--bot-test") {
         if args.len() != 1 {
             Err("Run --bot-test alone".into())
         } else {

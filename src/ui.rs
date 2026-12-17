@@ -1495,7 +1495,7 @@ pub struct View {
     builds_requested: bool,
     pub prefs: crate::preferences::Preferences,
     pub reset_window: bool,
-    pub capture_request: Option<bool>,
+    pub capture: crate::capture::State,
     pub local_status: String,
     pub saves: SaveState,
     pub client_request: Option<u32>,
@@ -1533,6 +1533,7 @@ impl View {
         *self = Self {
             session: self.session,
             prefs: std::mem::take(&mut self.prefs),
+            capture: std::mem::take(&mut self.capture),
             saves: std::mem::take(&mut self.saves),
             local_status: std::mem::take(&mut self.local_status),
             clients: std::mem::take(&mut self.clients),
@@ -2385,16 +2386,55 @@ impl View {
         action.map(Job::Control)
     }
 
+    fn capture_warning(&self, ui: &Ui) {
+        if let Some(warning) = self.capture.warning() {
+            ui.text_colored(palette::STATUS_ERROR, warning);
+        }
+    }
+
+    fn capture_setting(&mut self, ui: &Ui) {
+        let preference = self.prefs.stream_proof;
+        let mut requested = preference;
+        if ui.checkbox("Windows capture preference", &mut requested) {
+            self.capture.pending = Some(requested);
+        }
+        if !preference && self.capture.may_need_removal() {
+            ui.same_line();
+            if ui.small_button("Request removal") {
+                self.capture.pending = Some(false);
+            }
+        }
+        {
+            let color = if self.capture.warning().is_some() {
+                palette::STATUS_ERROR
+            } else {
+                palette::STATUS
+            };
+            let _color = ui.push_style_color(StyleColor::Text, color);
+            ui.text_wrapped(self.capture.status(preference));
+        }
+        ui.text_wrapped("On asks Windows to exclude this window from supported captures. Recording is still possible.");
+    }
+
+    pub fn capture_fixture(&mut self, ui: &Ui) {
+        ui.window("Settings | Offline simulation")
+            .position([0., 0.], imgui::Condition::Always)
+            .size(ui.io().display_size, imgui::Condition::Always)
+            .flags(WindowFlags::NO_SAVED_SETTINGS | WindowFlags::NO_MOVE | WindowFlags::NO_RESIZE)
+            .build(|| {
+                ui.text("Simulated Windows responses. No system setting or preferences file is changed.");
+                ui.separator();
+                self.capture_warning(ui);
+                self.capture_setting(ui);
+            });
+    }
+
     fn settings(&mut self, ui: &Ui, model: &Model, loading: Option<&str>) -> Option<Job> {
         if ui.checkbox("Auto-rename", &mut self.prefs.auto_rename) {
             self.local_status = self.prefs.save().err().unwrap_or_default();
         }
         help(ui, "Automatically renames the program on launch.");
-        let mut stream = self.prefs.stream_proof;
-        if ui.checkbox("Stream proof", &mut stream) {
-            self.capture_request = Some(stream);
-        }
-        help(ui, "Hides the program in recordings and screenshots.");
+        self.capture_setting(ui);
         if ui.checkbox("Launch client without admin", &mut self.prefs.no_admin) {
             self.local_status = self.prefs.save().err().unwrap_or_default();
         }
@@ -2626,6 +2666,7 @@ impl View {
                 ui.set_cursor_pos([x, y - 2.]);
                 ui.separator();
                 status(ui, &self.saves.error);
+                self.capture_warning(ui);
                 if patch_test {
                     ui.text("Offline fixture | Game | Champ select");
                     ui.separator();

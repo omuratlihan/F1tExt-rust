@@ -1,4 +1,4 @@
-use crate::lcu::Result;
+use crate::{capture, lcu::Result};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     ffi::OsString,
@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
+    Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -18,7 +18,7 @@ use windows_sys::Win32::{
             QueryFullProcessImageNameW, TerminateProcess,
         },
     },
-    UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
+    UI::WindowsAndMessaging::{GetWindowDisplayAffinity, SetWindowDisplayAffinity},
 };
 
 const LEAGUE: &[&str] = &[
@@ -45,24 +45,43 @@ impl Drop for Handle {
     }
 }
 
-pub fn capture_exclusion(window: &winit::window::Window, enabled: bool) -> Result<()> {
-    let raw = window
-        .window_handle()
-        .map_err(|_| "Window handle unavailable")?
-        .as_raw();
-    let RawWindowHandle::Win32(handle) = raw else {
-        return Err("Expected a Windows window".into());
-    };
-    let affinity = if enabled {
-        WDA_EXCLUDEFROMCAPTURE
-    } else {
-        WDA_NONE
-    };
-    if unsafe { SetWindowDisplayAffinity(handle.hwnd.get() as _, affinity) } == 0 {
-        Err("Windows rejected the capture setting".into())
+fn affinity_result(ok: i32) -> std::result::Result<(), u32> {
+    if ok == 0 {
+        Err(unsafe { GetLastError() })
     } else {
         Ok(())
     }
+}
+
+#[test]
+fn capture_errors_are_sampled_on_failure_and_ignored_on_success() {
+    use windows_sys::Win32::Foundation::SetLastError;
+    unsafe { SetLastError(5) };
+    let set = affinity_result(0);
+    unsafe { SetLastError(87) };
+    let read = affinity_result(0);
+    unsafe { SetLastError(1234) };
+    let success = affinity_result(1);
+    assert_eq!((set, read, success), (Err(5), Err(87), Ok(())));
+}
+
+pub fn capture_exclusion(window: &winit::window::Window, enabled: bool) -> capture::Outcome {
+    let Ok(borrowed) = window.window_handle() else {
+        return capture::Outcome::NoWindow;
+    };
+    let RawWindowHandle::Win32(handle) = borrowed.as_raw() else {
+        return capture::Outcome::NoWindow;
+    };
+    // Only the app's own top-level window, synchronously on its event thread.
+    // Snapshot each failure before any other Win32 call. The getter may be
+    // unavailable (layering/composition), even if the setter succeeded.
+    let hwnd = handle.hwnd.get() as _;
+    let set =
+        affinity_result(unsafe { SetWindowDisplayAffinity(hwnd, capture::affinity(enabled)) });
+    let mut value = 0;
+    let read =
+        affinity_result(unsafe { GetWindowDisplayAffinity(hwnd, &mut value) }).map(|()| value);
+    capture::Outcome::Windows { set, read }
 }
 
 fn install() -> Result<PathBuf> {
