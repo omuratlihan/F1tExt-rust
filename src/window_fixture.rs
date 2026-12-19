@@ -1,4 +1,4 @@
-//! Inert offline workload. Only --window-test can construct this fixture.
+//! Inert offline workload and optional input receipts for isolated test windows.
 use crate::Update;
 use std::{
     sync::mpsc,
@@ -7,7 +7,7 @@ use std::{
 };
 use winit::{
     dpi::PhysicalSize,
-    event::{Event, WindowEvent},
+    event::{ElementState, Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopProxy},
     keyboard::{Key, NamedKey},
     window::Window,
@@ -67,7 +67,44 @@ impl Drop for Worker {
     }
 }
 
+// Record only pointer state and the specific navigation key under test.
+// This must never run for a live client or a normal preferences window.
+pub fn trace_event(event: &WindowEvent, start: Instant) {
+    let us = start.elapsed().as_micros();
+    match event {
+        WindowEvent::CursorMoved { position, .. } => {
+            println!("event=move us={us} x={} y={}", position.x, position.y);
+        }
+        WindowEvent::CursorLeft { .. } => println!("event=leave us={us}"),
+        WindowEvent::Focused(value) => println!("event=focus us={us} focus={value}"),
+        WindowEvent::MouseInput {
+            button: winit::event::MouseButton::Left,
+            state,
+            ..
+        } => {
+            println!("event=button us={us} down={}", state.is_pressed());
+        }
+        WindowEvent::KeyboardInput { event, .. }
+            if event.logical_key == Key::Named(NamedKey::Escape) =>
+        {
+            println!("event=escape us={us} down={}", event.state.is_pressed());
+        }
+        WindowEvent::CloseRequested => println!("event=close us={us}"),
+        _ => {}
+    }
+}
+
+// winit replays held keys on focus changes. A replay must not resize the
+// fixture, toggle its surface, or start/stop a measurement.
+fn command_press(state: ElementState, repeat: bool, synthetic: bool) -> bool {
+    state.is_pressed() && !repeat && !synthetic
+}
+
 impl Fixture {
+    pub fn state(&self) -> (bool, bool) {
+        (self.checked, self.modal)
+    }
+
     pub fn event(
         &mut self,
         event: &Event<Update>,
@@ -89,11 +126,15 @@ impl Fixture {
                         window.scale_factor()
                     );
                 }
-                WindowEvent::KeyboardInput { event, .. } => {
+                WindowEvent::KeyboardInput {
+                    event,
+                    is_synthetic,
+                    ..
+                } => {
                     let Key::Named(key) = event.logical_key else {
                         return false;
                     };
-                    if !event.state.is_pressed() || event.repeat {
+                    if !command_press(event.state, event.repeat, *is_synthetic) {
                         return matches!(
                             key,
                             NamedKey::F1
@@ -210,4 +251,14 @@ impl Fixture {
             );
         }
     }
+}
+
+#[test]
+fn fixture_commands_ignore_focus_replays_repeats_and_releases() {
+    use ElementState::{Pressed, Released};
+    assert!(!command_press(Pressed, false, true));
+    assert!(!command_press(Released, false, true));
+    assert!(!command_press(Pressed, true, false));
+    assert!(!command_press(Released, false, false));
+    assert!(command_press(Pressed, false, false));
 }

@@ -204,25 +204,13 @@ mod tests {
     use super::*;
     use crate::lcu::MockRequest;
 
-    struct Folder(std::path::PathBuf);
+    struct Folder(crate::test_dir::TestDir);
     impl Folder {
         fn new() -> Self {
-            let unique = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            Self(std::env::temp_dir().join(format!("f1t-perf-{}-{unique}", std::process::id())))
+            Self(crate::test_dir::TestDir::new())
         }
         fn path(&self) -> std::path::PathBuf {
             self.0.join("backup.json")
-        }
-    }
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            for name in ["backup.json", "backup.lock", "backup.tmp"] {
-                let _ = fs::remove_file(self.0.join(name));
-            }
-            let _ = fs::remove_dir(&self.0);
         }
     }
     fn step(
@@ -268,6 +256,69 @@ mod tests {
             ),
             get(SETTINGS, verified),
         ]
+    }
+
+    #[test]
+    fn in_progress_backup_is_exclusive_until_verification_finishes() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let folder = crate::test_dir::TestDir::new();
+        let backup = folder.join("fresh/backup.json");
+        assert!(!backup.parent().unwrap().exists());
+        let mut steps = reads(state(false));
+        steps.extend(write(true, Ok(Value::Null), state(true)));
+        let mut client = Lcu::mocked(steps);
+        let path = backup.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let settings_calls = calls.clone();
+        client.after_mock = Some(Box::new(move |endpoint| {
+            if endpoint != SETTINGS {
+                return;
+            }
+            if settings_calls.fetch_add(1, Ordering::Relaxed) > 0 {
+                // Both PATCH and its verification GET must hold the same lock.
+                let saved = fs::read(&path).unwrap();
+                let mut other = Lcu::mocked([]);
+                let error = run_at(&mut other, 1, true, &path).unwrap_err();
+                assert!(error.contains("Another F1t instance"));
+                assert_eq!(fs::read(&path).unwrap(), saved);
+                other.assert_mock_complete();
+            }
+        }));
+        run_at(&mut client, 1, false, &backup).unwrap();
+        client.assert_mock_complete();
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        let mut next = Lcu::mocked(reads(state(true)));
+        run_at(&mut next, 1, false, &backup).unwrap();
+        next.assert_mock_complete();
+    }
+
+    #[test]
+    fn failed_backup_replacement_preserves_original_and_releases_lock() {
+        let folder = Folder::new();
+        let path = folder.path();
+        let saved = serde_json::to_vec(&Backup {
+            version: 1,
+            owner: "account-a".into(),
+            schema_version: 3,
+            original: BTreeMap::from([("potatoModeEnabled".into(), false)]),
+        })
+        .unwrap();
+        fs::write(&path, &saved).unwrap();
+        fs::create_dir(path.with_extension("tmp")).unwrap();
+        let mut client = Lcu::mocked(reads(state(false)));
+        assert_eq!(
+            run_at(&mut client, 1, false, &path).unwrap_err(),
+            "Could not create performance backup"
+        );
+        client.assert_mock_complete();
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        let mut next = Lcu::mocked(reads(state(true)));
+        run_at(&mut next, 1, false, &path).unwrap();
+        next.assert_mock_complete();
+        assert_eq!(fs::read(path).unwrap(), saved);
     }
 
     #[test]

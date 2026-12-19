@@ -6,6 +6,14 @@ chain only after parity is demonstrated.
 Win32 integration remains in scope. The [Phase 0 baseline](phase0-baseline.md)
 records the starting revision, observed limitations and source references.
 
+**Local-only development remains in effect.** Hosted CI acceptance is
+**DEFERRED**. The owner reports the GitHub Actions allowance is exhausted
+until January 1, 2027. Keep this rule in each handoff until the owner
+explicitly reauthorizes hosted work, even after that date. Use the local
+Windows machine. No pushes, PR creation or updates, GitHub-hosted or
+self-hosted Actions runs, reruns, releases or compute purchases. Preserve
+all required checks without bypass or weakening.
+
 ## 0. Establish the baseline
 
 Record the worktree and SHA, inspect the Windows toolchain and run formatting,
@@ -107,16 +115,21 @@ Windows fixture. New champions require a reviewed mapping update.
 | Redraw and DPI (verified offline) | All 139 earlier tests and four new tests passed in both profiles. Across three actual minimized continuous samples per build, median process CPU fell from 26.844 seconds per ~30 seconds to below counter resolution. No visible-mode improvement is claimed. |
 | Counter naming and localization (verified offline) | Both profiles passed all 143 prior tests and ten new regressions. Seven rendered states covered a locale change, punctuation, unsupported ID, delayed response, recovery and cache reuse. |
 
-The next proposed milestone is Phase 1.8, Windows regression reliability
-and verification planning. Keep the original backup failures, historical
-Escape screenshot, first DPI click discrepancy and the additional 200%
-checkbox miss open until explained. Track offscreen OpenGL readback
-separately. Both the checkpoint and candidate showed it, and the exposed
-area was correct when moved back into view in the follow-up.
-Preserve the conservative terminal-empty Honor decision. Track native
-mixed-DPI, older Windows, real window-handle reuse, automatic fallback
-and any separately authorized protocol verification as coverage gaps.
-Keep this work separate from GUI migration.
+The nine Phase 1.7B files were checkpointed locally at
+`492dbcc0c3d117173e049ae9fce6a1d6ea5ec368`.
+
+**[Phase 1.8](phase1.8-integrated-reliability-audit.md) passed local Windows
+and offline acceptance.** Phase 1 closes for that scope. The audit reproduced both
+backup failure symptoms with shared test paths and fixed exclusive fixture
+ownership. Startup replay of a synthetic F4 explained two new DPI driver
+failures. The historical backup paths, Escape screenshot and missed DPI
+clicks remain unexplained. Track offscreen OpenGL readback separately
+from observed visible behavior. The 157-test baseline includes all 153
+earlier tests. See the [verification matrix](phase1-verification-matrix.md)
+for release risks, scope limits and the Phase 2 proposal. Preserve
+conservative handling of terminal-empty Honor ballots. Native mixed-DPI
+transitions, older Windows, actual HWND reuse, automatic fallback and live
+interoperability still need separate evidence. No GUI migration has begun.
 
 **Accept each fix** when the regression fails before the change and passes
 afterward. Run the full locked suite and record any remaining conditional risks

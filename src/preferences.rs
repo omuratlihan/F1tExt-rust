@@ -512,26 +512,16 @@ mod tests {
         assert_eq!(switched.delay_ms, 600);
     }
 
-    struct ConfigFolder(PathBuf);
+    struct ConfigFolder(crate::test_dir::TestDir);
     impl ConfigFolder {
         fn new() -> Self {
-            let unique = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root =
-                std::env::temp_dir().join(format!("f1t-config-{}-{unique}", std::process::id()));
+            let root = crate::test_dir::TestDir::new();
             fs::create_dir_all(root.join("F1tExt")).unwrap();
             fs::create_dir_all(root.join("F1tRust")).unwrap();
             Self(root)
         }
         fn path(&self) -> PathBuf {
             self.0.join("F1tExt/config.JSON")
-        }
-    }
-    impl Drop for ConfigFolder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

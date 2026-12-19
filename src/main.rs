@@ -23,6 +23,8 @@ mod private_room;
 mod ready;
 mod reports;
 mod stats;
+#[cfg(test)]
+mod test_dir;
 mod ui;
 mod window_fixture;
 mod window_state;
@@ -435,6 +437,8 @@ fn run_window(
     let proxy = loop_.create_proxy();
     let mut window_test =
         matches!(mode, WindowMode::WindowTest { .. }).then(window_fixture::Fixture::default);
+    let trace_input = (offline || window_test.is_some())
+        && std::env::var("F1T_FIXTURE_TRACE").as_deref() == Ok("1");
     let _offline_worker = matches!(mode, WindowMode::WindowTest { active: true })
         .then(|| window_fixture::Worker::start(proxy.clone()));
     // Earlier offline fixtures use fixed physical pixels for captures and clicks.
@@ -882,6 +886,9 @@ fn run_window(
         if let Event::WindowEvent { window_id, event } = &event {
             if *window_id != window.id() {
                 return;
+            }
+            if trace_input {
+                window_fixture::trace_event(event, launched);
             }
             match event {
                 WindowEvent::Destroyed => {
@@ -1412,6 +1419,24 @@ fn run_window(
                     };
                     window.request_redraw();
                 }
+                let input = trace_input.then(|| {
+                    let (checked, modal) = window_test.as_ref().map_or_else(
+                        || (view.prefs.no_admin, view.saves.pending()),
+                        window_fixture::Fixture::state,
+                    );
+                    format!(
+                        "size={width}x{height} scale={} focus={} x={:.0} y={:.0} down={} hover={} active={} escape={} checked={checked} modal={modal} due={} settle={settle_frames}",
+                        platform.hidpi_factor(),
+                        window.has_focus(),
+                        ui.io().mouse_pos[0],
+                        ui.io().mouse_pos[1],
+                        ui.io().mouse_down[0],
+                        ui.is_any_item_hovered(),
+                        ui.is_any_item_active(),
+                        ui.is_key_down(imgui::Key::Escape),
+                        view.saves.deadline().is_some(),
+                    )
+                });
                 platform.prepare_render(ui, window);
                 if let Err(error) = renderer.draw(imgui.render()) {
                     eprintln!("{error}");
@@ -1443,6 +1468,9 @@ fn run_window(
                     return;
                 }
                 frame_count += 1;
+                if let Some(input) = input {
+                    println!("frame={frame_count} us={} {input}", launched.elapsed().as_micros());
+                }
                 if std::mem::take(&mut view.reset_window) {
                     let _ = window
                         .request_inner_size(LogicalSize::<u32>::from(preferences::DEFAULT_WINDOW));
@@ -1586,6 +1614,15 @@ fn run_window(
                 view.prefs.game = view.ready.saved();
                 view.prefs.save()
             });
+            if trace_input {
+                println!(
+                    "close pending={} exiting={} due={} checked={}",
+                    view.saves.pending(),
+                    view.saves.exiting(),
+                    view.saves.deadline().is_some(),
+                    view.prefs.no_admin
+                );
+            }
             if view.saves.exiting() {
                 closing.store(true, std::sync::atomic::Ordering::Relaxed);
                 target.exit();
@@ -1721,7 +1758,12 @@ fn main() {
                 false,
             )
         }
-    } else if args.iter().any(|arg| arg == "--preferences-test") {
+    } else if args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--preferences-test" | "--preferences-test-opengl"
+        )
+    }) {
         // Require an explicit child-process sandbox before resolving any preferences.
         let isolated = std::env::var_os("APPDATA")
             .map(std::path::PathBuf::from)
@@ -1736,7 +1778,7 @@ fn main() {
             });
         if args.len() != 1 || !isolated {
             Err(
-                "Run --preferences-test alone with APPDATA set to ./fixture-appdata (absolute)"
+                "Run the preferences fixture alone with APPDATA set to ./fixture-appdata (absolute)"
                     .into(),
             )
         } else {
@@ -1746,7 +1788,7 @@ fn main() {
                 None,
                 false,
                 false,
-                false,
+                args[0] == "--preferences-test-opengl",
                 false,
             )
         }
