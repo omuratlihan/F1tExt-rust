@@ -66,7 +66,7 @@ enum Update {
         error: String,
     },
     Counter(u64, counter::Request, Result<counter::Results, String>),
-    CounterAvailability(u64, u64, champ_select::Panel, String),
+    CounterAvailability(u64, u64, u64, Option<std::sync::Arc<[u64]>>, String),
     LocalNotice(String),
     Patch {
         session: u64,
@@ -392,6 +392,7 @@ enum WindowMode {
     Smoke,
     PreferencesTest,
     PatchTest,
+    CounterTest,
     BotTest,
     CaptureTest(capture::Fixture),
     AutomationTest(String),
@@ -410,6 +411,8 @@ fn run_window(
     let smoke = matches!(mode, WindowMode::Smoke);
     let offline = matches!(mode, WindowMode::PreferencesTest);
     let patch_test = matches!(mode, WindowMode::PatchTest);
+    let mut counter_test =
+        matches!(mode, WindowMode::CounterTest).then(counter::fixture::Fixture::default);
     let bot_test = matches!(mode, WindowMode::BotTest);
     let mut bot_fixture = bot_test.then(private_room::fixture::Fixture::default);
     let capture_fixture = match mode {
@@ -592,7 +595,16 @@ fn run_window(
                             _ => None,
                         };
                         let counter_session = match &job {
-                            Job::CounterPickable(_, session) => Some(*session),
+                            Job::CounterPickable(_, session, attempt) => {
+                                // Deliver draft changes independently. An obsolete availability
+                                // reply must neither replace the draft nor hide a game change.
+                                if let Some(draft) = stats.refresh_draft(&mut lcu)
+                                    && proxy.send_event(Update::Draft(generation, draft)).is_err()
+                                {
+                                    break;
+                                }
+                                Some((*session, *attempt))
+                            }
                             _ => None,
                         };
                         let cleanup = matches!(
@@ -622,11 +634,13 @@ fn run_window(
                                 review: stats.model.reports.clone(),
                                 error,
                             }
-                        } else if let Some(session) = counter_session {
+                        } else if let Some((session, attempt)) = counter_session {
                             Update::CounterAvailability(
                                 generation,
                                 session,
-                                stats.model.draft.clone(),
+                                attempt,
+                                // Only the matching receipt can publish these IDs.
+                                stats.model.draft.pickable.take(),
                                 error,
                             )
                         } else {
@@ -701,7 +715,7 @@ fn run_window(
         })
     });
 
-    let mut model = if capture.is_some() || patch_test {
+    let mut model = if capture.is_some() || patch_test || counter_test.is_some() {
         fixture()
     } else {
         Model::default()
@@ -775,7 +789,9 @@ fn run_window(
             }],
             notice: "Synthetic layout preview".into(),
         };
-        if patch_test {
+        if let Some(test) = &counter_test {
+            test.select(&mut model, &mut view);
+        } else if patch_test {
             view.select_counter(22, counter::Role::Bottom);
         } else {
             let request = counter::Request::new(
@@ -908,7 +924,7 @@ fn run_window(
         platform.handle_event(imgui.io_mut(), window, &event);
         match event {
             Event::UserEvent(update) => {
-                let (next, status) = match update {
+                let (mut next, status) = match update {
                     Update::Session(ref next, _) | Update::Completed(ref next, _)
                         if next.generation < model.generation =>
                     {
@@ -924,14 +940,14 @@ fn run_window(
                         loading = None;
                         (next, status)
                     }
-                    Update::Draft(generation, draft) => {
+                    Update::Draft(generation, mut draft) => {
                         if model.generation == generation {
                             if draft.phase != "Lobby" {
                                 model.game.bots = Default::default();
                             }
-                            if draft.phase != "ChampSelect" || draft.game != model.draft.game {
-                                view.clear_counter();
-                                view.bench_status.clear();
+                            view.sync_draft(&model.draft, &draft);
+                            if view.availability_ready(&model.draft) {
+                                draft.pickable = model.draft.pickable.clone();
                             }
                             if draft.phase == "InProgress" {
                                 view.honor_status.clear();
@@ -1023,15 +1039,11 @@ fn run_window(
                         }
                         return;
                     }
-                    Update::CounterAvailability(generation, session, draft, message) => {
-                        if view.session == session
-                            && model.generation == generation
-                            && model.draft.phase == "ChampSelect"
-                            && model.draft.game == draft.game
-                            && draft.phase == "ChampSelect"
+                    Update::CounterAvailability(generation, session, attempt, ids, message) => {
+                        if model.generation == generation
+                            && view.finish_availability(&model, session, attempt, message)
                         {
-                            model.draft = draft;
-                            view.counter_availability_error = message;
+                            model.draft.pickable = ids;
                             settle_frames = settle_frames.max(2);
                             window.request_redraw();
                         }
@@ -1134,6 +1146,9 @@ fn run_window(
                     loading = None;
                 }
                 view.sync_patch(&model, &next);
+                if view.availability_ready(&model.draft) {
+                    next.draft.pickable = model.draft.pickable.clone();
+                }
                 if connection_changed {
                     pending_report = None;
                     view.honor_status.clear();
@@ -1234,6 +1249,13 @@ fn run_window(
                     return;
                 }
                 let ui = imgui.frame();
+                if let Some(test) = &mut counter_test
+                    && ui.is_key_pressed_no_repeat(imgui::Key::Enter)
+                {
+                    test.advance(&mut model, &mut view);
+                    window.request_redraw();
+                }
+                let counter_status = counter_test.as_ref().map(|test| test.status(&view));
                 let was_misc_visible = view.misc_visible;
                 let was_process_menu_open = view.process_menu_open;
                 if view.saves.pending() {
@@ -1263,7 +1285,9 @@ fn run_window(
                     loading,
                     &error,
                     (capture.is_some() && !capture_game) || smoke,
-                    patch_test,
+                    counter_status.as_deref().or(patch_test.then_some(
+                        "The first patch request fails. Press Enter during the retry to deliver a fixture response."
+                    )),
                 ) {
                     let background = matches!(&job, Job::CounterPickable(..));
                     let bot_job =
@@ -1275,6 +1299,7 @@ fn run_window(
                             loading = Some(label);
                         } else {
                             view.counter_pickable_needed = false;
+                            view.counter_pickable_pending = true;
                         }
                         window.request_redraw();
                     } else if bot_job {
@@ -1293,7 +1318,10 @@ fn run_window(
                     println!("Fixture delivered patch 16.22.1");
                 }
                 if let Some(request) = view.counter_request.take() {
-                    if patch_test {
+                    if let Some(test) = &mut counter_test {
+                        test.dispatch(&model, &mut view, request);
+                        window.request_redraw();
+                    } else if patch_test {
                         println!("Fixture Counter request for patch {}", request.patch);
                         let result = counter_fixture(&request);
                         if view.finish_counter(&model, view.session, request, Ok(result)) {
@@ -1304,6 +1332,9 @@ fn run_window(
                         view.counter_pending = None;
                         view.counter_error = "Counter worker is unavailable".into();
                     }
+                }
+                if let Some(test) = &counter_test {
+                    passed.set(test.complete(&view));
                 }
                 game_visible.store(
                     view.game_visible && !smoke,
@@ -1600,24 +1631,44 @@ fn main() {
             }
         }
     }
-    let result = if args.iter().any(|arg| arg == "--window-test") {
+    let result = if args.iter().any(|arg| arg == "--counter-test") {
+        if args.len() != 1 {
+            Err("Run --counter-test alone".into())
+        } else {
+            run_window(
+                WindowMode::CounterTest,
+                false,
+                None,
+                false,
+                true,
+                false,
+                false,
+            )
+        }
+    } else if args.iter().any(|arg| arg == "--window-test") {
         if let [flag, case] = args.as_slice()
             && flag == "--window-test"
-            && matches!(case.as_str(), "idle" | "active" | "continuous" | "opengl")
+            && matches!(
+                case.as_str(),
+                "idle" | "active" | "continuous" | "opengl" | "opengl-active" | "opengl-continuous"
+            )
         {
             run_window(
                 WindowMode::WindowTest {
-                    active: case == "active",
+                    active: matches!(case.as_str(), "active" | "opengl-active"),
                 },
-                case == "continuous",
+                matches!(case.as_str(), "continuous" | "opengl-continuous"),
                 None,
                 false,
                 false,
-                case == "opengl",
+                case.starts_with("opengl"),
                 false,
             )
         } else {
-            Err("Use --window-test idle|active|continuous|opengl".into())
+            Err(
+                "Use --window-test idle|active|continuous|opengl|opengl-active|opengl-continuous"
+                    .into(),
+            )
         }
     } else if args.iter().any(|arg| arg == "--capture-state-test") {
         if let [flag, name] = args.as_slice()

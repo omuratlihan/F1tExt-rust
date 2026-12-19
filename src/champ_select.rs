@@ -94,6 +94,7 @@ pub struct Panel {
     pub local_champion: Option<String>,
     pub own_position: String,
     pub enemies: Vec<(u64, String)>,
+    pub invalid_enemy: bool,
     pub unavailable: Vec<u64>,
     pub pickable: Option<std::sync::Arc<[u64]>>,
     pub turn: String,
@@ -198,15 +199,38 @@ fn panel(
         .filter(|action| action["type"] == "pick" && action["completed"] == true)
         .filter_map(|action| id(&action["actorCellId"]))
         .collect();
-    let enemies = list(&session["theirTeam"])
-        .iter()
-        .filter(|member| {
-            id(&member["cellId"]).is_some_and(|cell| locked_cells.contains(&cell))
-                || session["timer"]["phase"] == "FINALIZATION"
-        })
-        .filter_map(|member| id(&member["championId"]).filter(|id| *id > 0))
-        .map(|id| (id, name(id)))
-        .collect();
+    let mut enemies = Vec::new();
+    let mut invalid_enemy = false;
+    let mut cells = HashMap::new();
+    for member in list(&session["theirTeam"]).iter().filter(|member| {
+        id(&member["cellId"]).is_some_and(|cell| locked_cells.contains(&cell))
+            || session["timer"]["phase"] == "FINALIZATION"
+    }) {
+        let value = &member["championId"];
+        let champion = id(value).filter(|&n| {
+            n > 0
+                && value
+                    .as_str()
+                    .is_none_or(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if let Some(cell) = id(&member["cellId"])
+            && cells
+                .insert(cell, champion)
+                .is_some_and(|old| old != champion)
+        {
+            // Contradictory locked picks cannot identify a safe selection.
+            invalid_enemy = true;
+            enemies.clear();
+            break;
+        }
+        let Some(champion) = champion else {
+            invalid_enemy = true;
+            continue;
+        };
+        if !enemies.iter().any(|(other, _)| *other == champion) {
+            enemies.push((champion, name(champion)));
+        }
+    }
     let mut unavailable: Vec<_> = unavailable_champions(session).into_iter().collect();
     unavailable.sort_unstable();
     let selected_champion = |member: &Value| {
@@ -294,6 +318,7 @@ fn panel(
         local_champion,
         own_position,
         enemies,
+        invalid_enemy,
         unavailable,
         pickable: None,
         turn: turn.into(),
@@ -1337,6 +1362,38 @@ fn dodge_result(phase: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counter_rejects_ambiguous_locked_cells_and_malformed_champion_ids() {
+        for id in [
+            json!(0),
+            json!("+22"),
+            json!("22/51"),
+            json!(null),
+            json!(22.5),
+        ] {
+            let draft = panel(
+                &json!({"timer":{"phase":"FINALIZATION"},
+                "theirTeam":[{"cellId":5,"championId":id}]}),
+                |_| unreachable!(),
+                |_| None,
+            );
+            assert!(draft.invalid_enemy && draft.enemies.is_empty());
+        }
+        let mut session = json!({"timer":{"phase":"FINALIZATION"},"theirTeam":[
+            {"cellId":5,"championId":"22"},{"cellId":5,"championId":51}]});
+        let read = |s: &Value| panel(s, |_| "same".to_owned(), |_| None);
+        let conflict = read(&session);
+        assert!(conflict.invalid_enemy && conflict.enemies.is_empty());
+        session["theirTeam"][1]["championId"] = json!(null);
+        assert!(read(&session).enemies.is_empty());
+        session["theirTeam"][1]["championId"] = json!(51);
+        session["theirTeam"][1]["cellId"] = json!(6);
+        assert_eq!(
+            read(&session).enemies,
+            [(22, "same".into()), (51, "same".into())]
+        );
+    }
 
     #[test]
     fn counter_context_contains_own_role_and_only_locked_visible_enemy_champions() {

@@ -133,7 +133,7 @@ pub struct Model {
 
 pub enum Job {
     Reports(crate::reports::Action),
-    CounterPickable(Option<u64>, u64),
+    CounterPickable(Option<u64>, u64, u64),
     InspectById(bool, String),
     Social(Social),
     Builds(crate::builds::Action),
@@ -699,9 +699,6 @@ impl Service {
             .clone()
             .or_else(|| crate::champ_select::owned_champions(lcu, self.model.generation).ok());
         let previous = &self.model.draft;
-        if previous.game == next.game && next.phase == "ChampSelect" {
-            next.pickable = previous.pickable.clone();
-        }
         if previous.game == next.game
             && previous.turn == next.turn
             && previous.timer_phase == next.timer_phase
@@ -745,8 +742,7 @@ impl Service {
                 }
                 result?;
             }
-            Job::CounterPickable(game, _) => {
-                self.refresh_draft(lcu);
+            Job::CounterPickable(game, ..) => {
                 if self.model.draft.phase != "ChampSelect" || self.model.draft.game != game {
                     return Err("Champion select changed".into());
                 }

@@ -86,6 +86,15 @@ and the renderer maps them to physical pixels. The report separates native
 125% coverage from synthetic scales on the same display. Both Direct3D 11
 and explicitly selected OpenGL ran locally. Native mixed-monitor moves
 and automatic fallback after initialization failure remain unverified.
+The six verified files were checkpointed locally at
+`a1869f2a9da77b4061ada0289988179a88dcbcec`.
+
+**[Phase 1.7B](phase1.7b-counter-identity-compatibility.md) corrected Counter identity.**
+Locked opponent IDs resolve through 173 reviewed Data Dragon 16.24.1 and
+Lolalytics 16.24 link pairs. The display name can change without changing
+the lookup. Unknown or conflicting identities cannot generate a guessed
+URL. Two public page contexts were checked separately from the offline
+Windows fixture. New champions require a reviewed mapping update.
 
 | Change | Behavioral evidence |
 | --- | --- |
@@ -96,10 +105,18 @@ and automatic fallback after initialization failure remain unverified.
 | Report capture exclusion accurately (verified offline) | Show startup rejection, missing readback, differing values and failed removal. A user can request removal even if the preference is already unchecked. No background retries. |
 | Honor and postgame review (verified offline) | Recheck provisional evidence against the current game, preserve recorded recipients and stop after an uncertain write. All 123 preceding test names and 16 new regressions passed. The report identifies ten revised test bodies. |
 | Redraw and DPI (verified offline) | All 139 earlier tests and four new tests passed in both profiles. Across three actual minimized continuous samples per build, median process CPU fell from 26.844 seconds per ~30 seconds to below counter resolution. No visible-mode improvement is claimed. |
+| Counter naming and localization (verified offline) | Both profiles passed all 143 prior tests and ten new regressions. Seven rendered states covered a locale change, punctuation, unsupported ID, delayed response, recovery and cache reuse. |
 
-The next proposed milestone is Phase 1.7B,
-Counter Naming, Localization and Identifier Compatibility. Check Counter
-slugs against localized examples before considering an ID-to-slug table.
+The next proposed milestone is Phase 1.8, Windows regression reliability
+and verification planning. Keep the original backup failures, historical
+Escape screenshot, first DPI click discrepancy and the additional 200%
+checkbox miss open until explained. Track offscreen OpenGL readback
+separately. Both the checkpoint and candidate showed it, and the exposed
+area was correct when moved back into view in the follow-up.
+Preserve the conservative terminal-empty Honor decision. Track native
+mixed-DPI, older Windows, real window-handle reuse, automatic fallback
+and any separately authorized protocol verification as coverage gaps.
+Keep this work separate from GUI migration.
 
 **Accept each fix** when the regression fails before the change and passes
 afterward. Run the full locked suite and record any remaining conditional risks

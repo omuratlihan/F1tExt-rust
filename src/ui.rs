@@ -721,6 +721,19 @@ struct ChampionPicker {
     committed: bool,
 }
 
+fn counter_label(id: u64, name: &str, names: &[(u64, String)]) -> String {
+    if name.trim().is_empty() || name.contains("##") || name.chars().any(char::is_control) {
+        format!("#{id}")
+    } else if names
+        .iter()
+        .any(|(other, label)| *other != id && label == name)
+    {
+        format!("{name} (#{id})")
+    } else {
+        name.to_owned()
+    }
+}
+
 fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
     use crate::counter::Role;
     use crate::patch::State;
@@ -744,11 +757,14 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
         .enemies
         .iter()
         .find(|(id, _)| *id == view.counter_enemy);
-    let name = enemy.map_or("Select opponent", |(_, name)| name.as_str());
+    let name = enemy.map_or_else(
+        || "Select opponent".to_owned(),
+        |(id, name)| counter_label(*id, name, &panel.enemies),
+    );
     ui.same_line();
     right_align(ui, 370.);
-    let counter_label = compact_label(ui, &format!("Counter {name}"), 112.);
-    if ui.button(format!("{counter_label}###counterOpen")) {
+    let button = compact_label(ui, &format!("Counter {name}"), 112.);
+    if ui.button(format!("{button}###counterOpen")) {
         ui.open_popup("Counter matchup");
     }
     if ui.is_item_hovered() {
@@ -770,8 +786,9 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
             ui.text_disabled("Waiting for locked enemy picks");
         }
         for (id, name) in &panel.enemies {
+            let label = counter_label(*id, name, &panel.enemies);
             if ui
-                .selectable_config(name)
+                .selectable_config(format!("{label}###opponent{id}"))
                 .selected(*id == view.counter_enemy)
                 .build()
             {
@@ -785,19 +802,16 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
                 view.patch.retry();
                 ui.close_current_popup();
             }
-        } else if view.patch.version().is_some()
-            && (!view.counter_error.is_empty() || !view.counter_availability_error.is_empty())
-        {
+        } else if view.can_retry_counter() {
             ui.separator();
             if ui.small_button("Retry") {
-                view.counter_attempted = None;
-                view.counter_pickable_needed = true;
-                view.counter_availability_error.clear();
+                view.retry_counter();
                 ui.close_current_popup();
             }
         }
     }
     if view.patch.version().is_none() {
+        view.clear_matchup();
         ui.same_line();
         match &view.patch {
             State::Failed {
@@ -832,9 +846,13 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
         && let Some(role) = role
     {
         view.request_counter(model, *enemy, name, role);
+    } else {
+        view.clear_matchup();
     }
     ui.same_line();
-    if !view.counter_error.is_empty() || !view.counter_availability_error.is_empty() {
+    if let Some(problem) = view.counter_identity_error {
+        ui.text_colored(palette::STATUS_ERROR, problem);
+    } else if !view.counter_error.is_empty() || !view.counter_availability_error.is_empty() {
         ui.text_disabled("Counter unavailable (?)");
         if ui.is_item_hovered() {
             ui.tooltip_text(format!(
@@ -845,7 +863,7 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
     } else if view.counter_pending.is_some() {
         ui.text_disabled("Loading counters...");
     } else if let Some(result) = &view.counter_result {
-        if panel.pickable.is_none() {
+        if !view.availability_ready(panel) {
             ui.text_disabled("Checking available champions...");
         } else {
             let suggestions = result.recommendations(panel);
@@ -858,24 +876,30 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
                     ui.text_disabled("|");
                     ui.same_line();
                 }
-                let champion = panel
+                let name = panel
                     .champions
                     .iter()
                     .find(|(id, _)| *id == suggestion.champion)
-                    .map_or("Unknown", |(_, name)| name.as_str());
-                ui.text_colored(palette::WIN, compact_label(ui, champion, 68.));
+                    .map_or("", |(_, name)| name.as_str());
+                let champion = counter_label(suggestion.champion, name, &panel.champions);
+                ui.text_colored(palette::WIN, compact_label(ui, &champion, 68.));
                 if ui.is_item_hovered() {
                     ui.tooltip_text(format!("{champion}\n{:.1}% win rate, {:+.1} normalized matchup advantage\n{} games | {} | patch {} | {}\n{}", suggestion.win_rate, suggestion.advantage, suggestion.games, result.request.role.label(), result.request.patch, result.tier, result.source_url));
                 }
             }
         }
+    } else if panel.invalid_enemy {
+        ui.text_disabled("Invalid opponent ID");
     } else if role.is_none() {
         ui.text_disabled("Choose your role");
     } else {
         ui.text_disabled("Pick an opponent");
     }
-    view.counter_pickable_needed
-        .then_some(Job::CounterPickable(panel.game, view.session))
+    view.counter_pickable_needed.then_some(Job::CounterPickable(
+        panel.game,
+        view.session,
+        view.counter_attempt,
+    ))
 }
 
 fn report_review(ui: &Ui, model: &Model, view: &mut View, loading: bool) -> Option<Job> {
@@ -1477,6 +1501,9 @@ pub struct View {
     pub counter_error: String,
     pub counter_availability_error: String,
     pub counter_pickable_needed: bool,
+    pub counter_pickable_pending: bool,
+    pub counter_identity_error: Option<&'static str>,
+    counter_attempt: u64,
     counter_enemy: u64,
     counter_role: Option<crate::counter::Role>,
     counter_attempted: Option<crate::counter::Request>,
@@ -1545,14 +1572,34 @@ impl View {
     pub fn sync_patch(&mut self, previous: &Model, next: &Model) {
         if crate::patch::context_changed(previous, next) {
             self.reset_patch();
-        } else if previous.draft.game != next.draft.game || next.draft.phase != "ChampSelect" {
+        } else {
+            self.sync_draft(&previous.draft, &next.draft);
+        }
+    }
+
+    pub fn sync_draft(
+        &mut self,
+        previous: &crate::champ_select::Panel,
+        next: &crate::champ_select::Panel,
+    ) {
+        if previous.game != next.game || next.phase != "ChampSelect" {
             self.bench_status.clear();
             self.clear_counter();
+        } else if !next.active
+            || (self.counter_enemy != 0
+                && !next.enemies.iter().any(|(id, _)| *id == self.counter_enemy))
+        {
+            self.clear_counter();
+        } else if previous.local_actions != next.local_actions
+            || (self.counter_role.is_none() && previous.own_position != next.own_position)
+        {
+            self.clear_matchup();
         }
     }
 
     pub fn reset_patch(&mut self) {
         self.session += 1;
+        self.counter_attempt = 0;
         self.patch = Default::default();
         self.display_patch.clear();
         self.clear_counter();
@@ -1572,12 +1619,19 @@ impl View {
         role: crate::counter::Role,
     ) {
         if !model.connected || model.draft.phase != "ChampSelect" {
+            self.clear_matchup();
             return;
         }
         let Some(patch) = self.patch.version() else {
+            self.clear_matchup();
             return;
         };
-        match crate::counter::Request::new(
+        if !self.locked_enemy(model, enemy) {
+            self.clear_matchup();
+            self.counter_identity_error = Some("Invalid opponent ID");
+            return;
+        }
+        let mut request = match crate::counter::Request::new(
             model.generation,
             model.draft.game,
             enemy,
@@ -1585,18 +1639,91 @@ impl View {
             role,
             patch,
         ) {
-            Ok(request) if self.counter_attempted.as_ref() != Some(&request) => {
-                self.counter_result = None;
-                self.counter_error.clear();
-                self.counter_availability_error.clear();
-                self.counter_pending = Some(request.clone());
-                self.counter_request = Some(request.clone());
-                self.counter_attempted = Some(request);
-                self.counter_pickable_needed = true;
+            Ok(request) => request,
+            Err(error) => {
+                self.clear_matchup();
+                self.counter_identity_error = Some(error);
+                return;
             }
-            Err(error) => self.counter_error = error,
-            _ => {}
+        };
+        request.attempt = self.counter_attempt;
+        if self.counter_attempted.as_ref() == Some(&request) {
+            return;
         }
+        self.clear_matchup();
+        self.counter_attempt += 1;
+        request.attempt = self.counter_attempt;
+        self.counter_pending = Some(request.clone());
+        self.counter_request = Some(request.clone());
+        self.counter_attempted = Some(request);
+        self.counter_pickable_needed = true;
+    }
+
+    fn can_retry_counter(&self) -> bool {
+        self.patch.version().is_some()
+            && self.counter_identity_error.is_none()
+            && (!self.counter_error.is_empty() || !self.counter_availability_error.is_empty())
+    }
+
+    fn locked_enemy(&self, model: &Model, enemy: u64) -> bool {
+        enemy != 0
+            && self.counter_enemy == enemy
+            && model.draft.active
+            && model.draft.enemies.iter().any(|(id, _)| *id == enemy)
+    }
+
+    pub fn availability_ready(&self, draft: &crate::champ_select::Panel) -> bool {
+        self.counter_attempted.is_some()
+            && !self.counter_pickable_needed
+            && !self.counter_pickable_pending
+            && self.counter_availability_error.is_empty()
+            && draft.pickable.is_some()
+    }
+
+    fn retry_counter(&mut self) {
+        if self.can_retry_counter() {
+            if !self.counter_error.is_empty() {
+                self.counter_attempted = None;
+            }
+            self.counter_pickable_needed = true;
+            self.counter_availability_error.clear();
+        }
+    }
+
+    fn current_counter(
+        &self,
+        model: &Model,
+        session: u64,
+        request: &crate::counter::Request,
+    ) -> bool {
+        model.connected
+            && self.session == session
+            && model.generation == request.generation
+            && model.draft.game == request.game
+            && model.draft.phase == "ChampSelect"
+            && self.patch.version() == Some(&request.patch)
+            && self.counter_attempted.as_ref() == Some(request)
+            && self.locked_enemy(model, request.enemy)
+            && self.counter_role.is_none_or(|role| role == request.role)
+    }
+
+    pub fn finish_availability(
+        &mut self,
+        model: &Model,
+        session: u64,
+        attempt: u64,
+        message: String,
+    ) -> bool {
+        if !self.counter_pickable_pending
+            || !self.counter_attempted.as_ref().is_some_and(|request| {
+                request.attempt == attempt && self.current_counter(model, session, request)
+            })
+        {
+            return false;
+        }
+        self.counter_pickable_pending = false;
+        self.counter_availability_error = message;
+        true
     }
 
     pub fn finish_counter(
@@ -1606,13 +1733,9 @@ impl View {
         request: crate::counter::Request,
         result: Result<crate::counter::Results, String>,
     ) -> bool {
-        if !model.connected
-            || self.session != session
-            || model.generation != request.generation
-            || model.draft.game != request.game
-            || model.draft.phase != "ChampSelect"
-            || self.patch.version() != Some(&request.patch)
+        if !self.current_counter(model, session, &request)
             || self.counter_pending.as_ref() != Some(&request)
+            || result.as_ref().is_ok_and(|rows| rows.request != request)
         {
             return false;
         }
@@ -1645,14 +1768,20 @@ impl View {
         self.counter_result = Some(result);
     }
     pub fn clear_counter(&mut self) {
+        self.clear_matchup();
+        self.counter_enemy = 0;
+        self.counter_role = None;
+    }
+
+    fn clear_matchup(&mut self) {
         self.counter_request = None;
         self.counter_pending = None;
         self.counter_result = None;
         self.counter_error.clear();
         self.counter_availability_error.clear();
         self.counter_pickable_needed = false;
-        self.counter_enemy = 0;
-        self.counter_role = None;
+        self.counter_pickable_pending = false;
+        self.counter_identity_error = None;
         self.counter_attempted = None;
     }
     fn builds(&mut self, ui: &Ui, model: &Model) -> Option<Job> {
@@ -2632,7 +2761,7 @@ impl View {
         loading: Option<&str>,
         error: &str,
         prefer_stats: bool,
-        patch_test: bool,
+        fixture_help: Option<&str>,
     ) -> Option<Job> {
         let mut action = None;
         self.game_visible = false;
@@ -2667,13 +2796,18 @@ impl View {
                 ui.separator();
                 status(ui, &self.saves.error);
                 self.capture_warning(ui);
-                if patch_test {
+                if let Some(help) = fixture_help {
                     ui.text("Offline fixture | Game | Champ select");
                     ui.separator();
                     ui.text("Bottom lane");
-                    counter_controls(ui, model, self);
+                    // Both isolated Counter fixtures seed a fixed pickable list.
+                    if let Some(Job::CounterPickable(_, session, attempt)) = counter_controls(ui, model, self) {
+                        self.counter_pickable_needed = false;
+                        self.counter_pickable_pending = true;
+                        self.finish_availability(model, session, attempt, String::new());
+                    }
                     ui.separator();
-                    ui.text_disabled("The first patch request fails. Press Enter during the retry to deliver a fixture response.");
+                    ui.text_disabled(help);
                     return;
                 }
                 if let Some(_tabs) = ui.tab_bar("##tabs") {
@@ -3424,6 +3558,201 @@ mod tests {
         }
     }
 
+    fn matchup() -> (Model, View) {
+        let mut model = crate::fixture();
+        model.draft.phase = "ChampSelect".into();
+        model.draft.game = Some(42);
+        model.draft.active = true;
+        model.draft.enemies = vec![
+            (22, "Ashe".into()),
+            (11, "Maître Yi".into()),
+            (9999, "Ashe".into()),
+        ];
+        model.draft.pickable = Some(vec![51].into());
+        let mut view = View {
+            patch: crate::patch::State::Ready("16.24".into()),
+            ..Default::default()
+        };
+        view.select_counter(22, Role::Bottom);
+        (model, view)
+    }
+
+    #[test]
+    fn counter_uses_locked_ids_from_lcu_with_localized_or_missing_catalog_labels() {
+        for (catalog, expected) in [
+            (
+                json!([{"id":11,"name":"Maître Yi","alias":"../other"}]),
+                "Maître Yi",
+            ),
+            (json!([{"id":22,"name":"Ashe"}]), "#11"),
+        ] {
+            let mut client = Lcu::mocked([
+                get(
+                    "/lol-game-data/assets/v1/champion-summary.json",
+                    Ok(catalog),
+                ),
+                get("/lol-gameflow/v1/gameflow-phase", Ok(json!("ChampSelect"))),
+                get(
+                    "/lol-champ-select/v1/session",
+                    Ok(json!({
+                        "gameId":42,"theirTeam":[{"cellId":5,"championId":"11"}],
+                        "actions":[[{"actorCellId":5,"type":"pick","completed":true}]]
+                    })),
+                ),
+                get("/lol-champions/v1/owned-champions-minimal", Ok(json!([]))),
+                get(
+                    "/lol-champ-select/v1/pickable-champion-ids",
+                    Ok(json!([51, 15, 0])),
+                ),
+            ]);
+            let mut stats = stats::Service::default();
+            stats.reset(client.generation, true);
+            let panel = stats.refresh_draft(&mut client).unwrap();
+            assert_eq!(panel.enemies, [(11, expected.to_owned())]);
+            let (_, mut view) = matchup();
+            let (id, label) = &panel.enemies[0];
+            view.select_counter(*id, Role::Jungle);
+            view.request_counter(&stats.model, *id, label, Role::Jungle);
+            let r = view.counter_request.take().unwrap();
+            assert_eq!(
+                r.source_url(),
+                "https://lolalytics.com/lol/masteryi/counters/?lane=jungle&vslane=jungle&tier=all&patch=16.24"
+            );
+            stats
+                .run(
+                    &mut client,
+                    Job::CounterPickable(panel.game, view.session, r.attempt),
+                )
+                .unwrap();
+            assert_eq!(
+                stats.model.draft.pickable.as_deref(),
+                Some([51, 15].as_slice())
+            );
+            client.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn unsupported_counter_clears_work_without_retrying_patch_and_reselection_recovers_once() {
+        let (model, mut view) = matchup();
+        let session = view.session;
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        let old = view.counter_request.take().unwrap();
+        view.counter_pickable_pending = true;
+        view.select_counter(9999, Role::Bottom);
+        let (tx, rx) = mpsc::sync_channel(1);
+        for _ in 0..10 {
+            view.request_counter(&model, 9999, "Ashe", Role::Bottom);
+            view.retry_counter();
+            assert_eq!(view.counter_identity_error, Some("Unsupported champion ID"));
+            assert!(!view.can_retry_counter());
+            assert!(view.counter_request.is_none() && view.counter_pending.is_none());
+            assert!(view.counter_result.is_none() && !view.counter_pickable_needed);
+            assert!(!view.patch.poll(Instant::now(), &model, &tx));
+        }
+        assert!(rx.try_recv().is_err());
+        assert_eq!(view.patch.version(), Some("16.24"));
+        assert!(!view.finish_availability(&model, session, old.attempt, "obsolete".into()));
+        let late = crate::counter_fixture(&old);
+        assert!(!view.finish_counter(&model, session, old.clone(), Ok(late.clone())));
+        assert_eq!(view.counter_identity_error, Some("Unsupported champion ID"));
+        view.select_counter(22, Role::Bottom);
+        view.request_counter(&model, 22, "애쉬", Role::Bottom);
+        let next = view.counter_request.take().unwrap();
+        assert_ne!(old.attempt, next.attempt);
+        assert_eq!(next.source_url(), old.source_url());
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none() && view.counter_identity_error.is_none());
+        assert!(!view.finish_counter(&model, session, old, Err("late".into())));
+        assert!(!view.finish_counter(&model, session, next.clone(), Ok(late)));
+        let valid = crate::counter_fixture(&next);
+        assert!(view.finish_counter(&model, session, next, Ok(valid)));
+        assert_eq!(
+            view.counter_result.unwrap().recommendations(&model.draft)[0].champion,
+            51
+        );
+        assert_eq!(
+            counter_label(22, "Ashe", &model.draft.enemies),
+            "Ashe (#22)"
+        );
+        assert_eq!(counter_label(51, "##", &[]), "#51");
+    }
+
+    #[test]
+    fn counter_rejects_late_jobs_after_draft_action_patch_or_connection_changes() {
+        for change in [
+            "enemy",
+            "action",
+            "game",
+            "phase",
+            "inactive",
+            "patch",
+            "generation",
+            "role",
+        ] {
+            let (model, mut view) = matchup();
+            let session = view.session;
+            view.request_counter(&model, 22, "Ashe", Role::Bottom);
+            let old = view.counter_request.take().unwrap();
+            view.counter_pickable_pending = true;
+            let mut next = model.clone();
+            match change {
+                "enemy" => next.draft.enemies.clear(),
+                "action" => next.draft.local_actions[0] = Some(5),
+                "game" => next.draft.game = Some(43),
+                "phase" => next.draft.phase = "Lobby".into(),
+                "inactive" => next.draft.active = false,
+                "patch" => view.patch = crate::patch::State::Ready("16.25".into()),
+                "generation" => next.generation += 1,
+                "role" => view.select_counter(22, Role::Jungle),
+                _ => {}
+            }
+            view.sync_patch(&model, &next);
+            let result = crate::counter_fixture(&old);
+            assert!(
+                !view.finish_counter(&next, session, old.clone(), Ok(result)),
+                "{change}"
+            );
+            assert!(
+                !view.finish_availability(&next, session, old.attempt, "stale".into()),
+                "{change}"
+            );
+            assert!(view.counter_result.is_none() && view.counter_availability_error.is_empty());
+        }
+    }
+
+    #[test]
+    fn counter_retry_distinguishes_availability_from_provider_failure() {
+        let (model, mut view) = matchup();
+        view.counter_enemy = 0;
+        view.sync_draft(&model.draft, &model.draft);
+        assert_eq!(view.counter_role, Some(Role::Bottom));
+        view.select_counter(22, Role::Bottom);
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        let first = view.counter_request.take().unwrap();
+        let session = view.session;
+        view.counter_pickable_needed = false;
+        view.counter_pickable_pending = true;
+        assert!(view.finish_availability(&model, session, first.attempt, "failed".into()));
+        view.retry_counter();
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none() && view.counter_pickable_needed);
+        assert!(!view.availability_ready(&model.draft));
+        view.counter_pickable_needed = false;
+        view.counter_pickable_pending = true;
+        assert!(view.finish_availability(&model, session, first.attempt, String::new()));
+        assert!(view.availability_ready(&model.draft));
+        assert!(view.finish_counter(&model, session, first.clone(), Err("timeout".into())));
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none() && view.can_retry_counter());
+        view.retry_counter();
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        let second = view.counter_request.take().unwrap();
+        assert_ne!(first.attempt, second.attempt);
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none() && !view.can_retry_counter());
+    }
+
     #[test]
     fn counter_recovers_after_patch_timeout_without_reloading_player_or_statistics() {
         let mut client = Lcu::mocked([
@@ -3443,8 +3772,11 @@ mod tests {
         stats.model.ranks.push("fixture rank".into());
         stats.model.draft.phase = "ChampSelect".into();
         stats.model.draft.game = Some(42);
+        stats.model.draft.active = true;
+        stats.model.draft.enemies = vec![(22, "Ashe".into())];
         let model = &stats.model;
         let mut view = View::default();
+        view.select_counter(22, Role::Bottom);
         let (tx, rx) = mpsc::sync_channel(1);
         let now = Instant::now();
         assert!(view.patch.poll(now, model, &tx));
@@ -3522,12 +3854,15 @@ mod tests {
         };
         model.draft.phase = "ChampSelect".into();
         model.draft.game = Some(42);
+        model.draft.active = true;
+        model.draft.enemies = vec![(22, "Ashe".into())];
         model.player.puuid = "one".into();
         let mut view = View {
             patch: crate::patch::State::Ready("16.22".into()),
             ..View::default()
         };
         let old_session = view.session;
+        view.select_counter(22, Role::Bottom);
         view.apply_display_patch(old_session, "16.22", "16.22.1".into());
         view.request_counter(&model, 22, "Ashe", Role::Bottom);
         let old_request = view.counter_request.take().unwrap();
@@ -3536,6 +3871,7 @@ mod tests {
         view.sync_patch(&model, &next);
         assert!(view.display_patch.is_empty() && view.counter_pending.is_none());
         view.patch = crate::patch::State::Ready("16.22".into());
+        view.select_counter(22, Role::Bottom);
         view.request_counter(&next, 22, "Ashe", Role::Bottom);
         view.apply_display_patch(old_session, "16.22", "16.22.1".into());
         assert!(view.display_patch.is_empty());
