@@ -78,7 +78,7 @@ $steps = @(
        uses='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
        with=@{ ref='${{ github.sha }}'; 'persist-credentials'='false'; 'set-safe-directory'='false'; clean='true' } }
     @{ name='Verify checkout and prepare isolated dependencies'; 'timeout-minutes'=45
-       run='93D0833C8C6AAAA1C59451FC68574C7BCC64EF578C90FDF98BD6FA9496DF1828' }
+       run='37BBDC5F40AADD6D7D015B9C7DF24D81DFCE6C1A621F5C24F30917981FD0E709' }
     @{ name='Verify tooling'; 'timeout-minutes'=5
        run='2D7D4DD5F3B859DB8A00EFE42EDD15FB12C9A61C03B8D2029DCD88C2681D7A9A' }
     @{ name='Verify Core'; 'timeout-minutes'=60
@@ -108,7 +108,9 @@ function Assert-CiHelper([string]$file,[string]$expected) {
     }
 }
 Assert-CiHelper "$PSScriptRoot/hosted.ps1" '0378D5EFC8A191A50B951CA51BB450EB6049C95834394646DA5882DD47C66D58'
-Assert-CiHelper "$PSScriptRoot/bootstrap.ps1" '45D3A000C79E15482F1F303467D8EF425A08BDDF0BFAB9F66EF645B9EDA84BD6'
+Assert-CiHelper "$PSScriptRoot/bootstrap.ps1" 'A58F89DAB06F51E77BE7D61FFA0FB841F128184342053F3F838496ADFADE8646'
+Assert-CiHelper "$PSScriptRoot/prepare.ps1" 'A9AFBCA863BADA104BABD84E26DE7F96623814A28B5F26A391994569D2278958'
+Assert-CiHelper "$PSScriptRoot/diagnostics.ps1" '2C69C2772FC089E1CC246F8434EC4E379156BAF346F4886ED3308E70B49F4FB2'
 
 # Parse referenced files without loading any application or build code.
 $required = @{

@@ -84,8 +84,10 @@ results across reconnects. The Phase 2A package remains historical.
 The [workflow contract](ci/local-draft-contract.md) covers exact toolchain
 selection, fresh native inputs, dispatch identity and offline verification.
 Check workflow policy and controlled failures when changing these paths.
-Hosted qualification remains pending. Preserve the Phase 3 Desktop evidence
-only for its original binary.
+The first hosted bootstrap failed and Core was skipped. On changes to the
+[preparation boundary](phase2d.1-bootstrap-diagnostics.md), verify real child
+status, redaction, failure containment and sealed receipt import. Preserve
+the Phase 3 Desktop evidence only for its original binary.
 
 The longer reliability repeats below are for relevant changes.
 

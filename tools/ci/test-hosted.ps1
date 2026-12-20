@@ -145,7 +145,7 @@ function Test-FailurePaths {
     $run = @{controls=$original.controls}
     Confirm-Case 'prerequisite stops acquisition' { Invoke-Bootstrap } 'no compiler'
     if ($trace.Count) { throw 'Unexpected acquisition' }
-    function Get-WindowsProfile { @{} }
+    function Get-WindowsProfile { @{compiler='test';linker='test';version='test'} }
     function New-OwnedDirectory { 'controlled' }
     function Add-Type {}
     function Assert-SessionQuery { throw 'input query failed' }

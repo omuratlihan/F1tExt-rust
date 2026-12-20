@@ -63,14 +63,14 @@ Test-Case ref-input 'approved_sha:' 'checkout_ref:' 'Unexpected key'
 Test-Case direct-input 'Unapproved dispatch' '${{ inputs.approved_sha }}' 'Unreviewed commands'
 Test-Case rerun "GITHUB_RUN_ATTEMPT -cne '1'" "GITHUB_RUN_ATTEMPT -cne '2'" 'Unreviewed commands'
 Test-Case no-checkout-guard 'Unexpected checkout' 'Ignored checkout' 'Unreviewed commands'
-Test-Case setup-path 'tools/ci/bootstrap.ps1' 'tools/ci/other.ps1' 'Unreviewed commands'
+Test-Case setup-path 'tools/ci/prepare.ps1' 'tools/ci/other.ps1' 'Unreviewed commands'
 Test-Case write 'contents: read' 'contents: write' 'Unexpected value'
 Test-Case second-job 'jobs:' "jobs:`n  extra: {}" 'Unexpected keys'
 Test-Case cache '    steps:' "    steps:`n      - uses: actions/cache@v4" 'Unexpected steps'
 
 # A syntactically valid edit to the dependency acquisition command must fail closed.
 $copy = (New-Item -ItemType Directory -Path "$dir/helpers").FullName
-foreach ($name in 'hosted','bootstrap','verify-draft') {
+foreach ($name in 'hosted','bootstrap','prepare','diagnostics','verify-draft') {
     Copy-Item -LiteralPath "$PSScriptRoot/$name.ps1" -Destination $copy
 }
 $setup = "$copy/bootstrap.ps1"
@@ -79,6 +79,14 @@ if (!$body.Contains('--binarysource=clear')) { throw 'Missing binary cache polic
 [IO.File]::WriteAllText($setup,$body.Replace('--binarysource=clear','--binarysource=default'))
 $verify = "$copy/verify-draft.ps1"
 Test-Case cache-policy '' '' 'Unreviewed CI helper'
+foreach ($name in 'bootstrap','prepare','diagnostics') {
+    Copy-Item -LiteralPath "$PSScriptRoot/$name.ps1" -Destination $copy
+}
+foreach ($name in 'prepare','diagnostics') {
+    Add-Content -LiteralPath "$copy/$name.ps1" -Value 'Write-Host unreviewed'
+    Test-Case "unreviewed-$name" '' '' 'Unreviewed CI helper'
+    Copy-Item -LiteralPath "$PSScriptRoot/$name.ps1" -Destination $copy
+}
 $verify = "$PSScriptRoot/verify-draft.ps1"
 
 # Exercise the real child invocation and logging function with an owned process.

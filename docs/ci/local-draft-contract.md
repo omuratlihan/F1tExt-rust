@@ -2,10 +2,10 @@
 
 [Workflow](../../.github/workflows/windows-core.yml) · [Phase 2D results](../phase2d-windows-core-ci.md) · [Local verification](../local-verification.md)
 
-The single maintained workflow is on `ci/f1text-hosted-core`. Phase 2D
-authorizes a reviewed development push. Default-branch integration, PRs,
-dispatch, reruns, settings changes, paid capacity and releases still require
-separate decisions. The [Phase 2B draft](https://github.com/omuratlihan/F1tExt-rust/blob/2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4/docs/ci/drafts/windows-core.draft.yml.txt)
+The maintained candidate is on `ci/f1text-hosted-core`. [PR #1](https://github.com/omuratlihan/F1tExt-rust/pull/1)
+registered this workflow path on main. The first approved run failed during
+setup. Its authorization is spent. [Phase 2D.1](../phase2d.1-bootstrap-diagnostics.md)
+covers a development push only. A new run requires approval for its exact SHA. The [Phase 2B draft](https://github.com/omuratlihan/F1tExt-rust/blob/2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4/docs/ci/drafts/windows-core.draft.yml.txt)
 and its [local results](../phase2b-local-ci-draft.md) remain historical.
 The old draft path now points here. The two validator filenames are retained.
 
@@ -17,11 +17,12 @@ The old draft path now points here. The two validator filenames are retained.
    comparison value cannot authorize execution. A hostile workflow could
    remove its own checks.
 2. [Manual dispatch](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
-   requires default-branch registration. The proposed registration adds just
-   this workflow blob to main. The authorized operator would then select
-   `ci/f1text-hosted-core` in the UI and supply its full lowercase 40-hex
-   commit as `approved_sha`. Verify both refs and the workflow blob immediately
-   beforehand. Stop on drift or if the ref is unavailable. Do not run main.
+   requires default-branch registration. Verify workflow ID `460990057`,
+   the registered path and manual event on main. The [selected branch](https://cli.github.com/manual/gh_workflow_run)
+   supplies the workflow version. Verify the approved candidate's blob against
+   its own review. The registered blob records the initial version. Select
+   `ci/f1text-hosted-core` and supply its exact lowercase 40-hex commit as
+   `approved_sha`. Stop on drift or if the ref is unavailable. Do not run main.
 3. The only event is `workflow_dispatch`. Its required input crosses an
    environment variable boundary. The first step fails on a different repo,
    ref, workflow path, [event or workflow SHA](https://docs.github.com/en/actions/reference/workflows-and-actions/variables),
@@ -50,6 +51,12 @@ The old draft path now points here. The two validator filenames are retained.
    records stay in job-local logs. Public output is limited to run and source
    identity, prerequisite diagnostics, component versions, digests and results.
    Do not dump environment, credentials, personal paths or raw receipts.
+
+[Preparation diagnostics](../../tools/ci/prepare.ps1) keep private output on
+the runner. The ordinary log reports each stage and fixed failure details.
+The child command, the invoked script and the outer Actions shell can have
+different exit codes. Treat an incomplete receipt or missing log as failure.
+A diagnostic match classifies text and cannot prove a remote root cause.
 
 ## Dependency contract
 
@@ -119,6 +126,7 @@ directory as `$evidence`. No YAML command is executed by validation.
 pwsh -NoProfile -File tools/ci/verify-draft.ps1 -ToolDirectory $tools
 pwsh -NoProfile -File tools/ci/test-draft.ps1 -ToolDirectory $tools -EvidenceRoot $evidence
 pwsh -NoProfile -File tools/ci/test-hosted.ps1
+pwsh -NoProfile -File tools/ci/test-diagnostics.ps1 -EvidenceRoot $evidence
 ```
 
 The structural validator requires the exact parsed shape, reviewed YAML

@@ -172,9 +172,9 @@ owner approvals.
 
 **[Phase 2D](phase2d-windows-core-ci.md) follows the first Phase 3 slice.**
 The [manual candidate](ci/local-draft-contract.md) replaces the inert draft.
-Publish only the verified development branch under this handoff. Default-branch
-registration and a single hosted Core qualification await specific approval.
-Keep local verification and the separate Desktop boundary.
+Default-branch registration passed. The first hosted preparation failed before
+Core. [Phase 2D.1](phase2d.1-bootstrap-diagnostics.md) improves diagnostics.
+A new run needs approval for the exact successor. Keep Desktop separate.
 
 ## 3. Separate the smallest shared core
 
