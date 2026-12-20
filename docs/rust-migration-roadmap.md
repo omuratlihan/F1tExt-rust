@@ -144,22 +144,23 @@ Use [local verification](local-verification.md) for the maintained Core,
 reserved Desktop and candidate commands. The [Phase 2A record](phase2a-local-verification-artifacts.md)
 distinguishes measured inputs from unknown native build history. Its scope
 is one local Windows profile. Clean-machine reproduction remains a later gate.
-Phase 2B may prepare a workflow draft locally under a separate commission.
-Keep Core independent of focus and run Desktop on an explicitly reserved
-interactive machine. No activation, publication or automatic reauthorization.
-Carry this restriction into every handoff until the owner lifts it.
+Phase 2A was checkpointed locally at
+`20200c8d1c23d318df28d7572bba38d49e61d3c3`.
 
-Prepare a reviewable local workflow for an explicit Windows runner and x64 MSVC
-target. Record Rust, MSVC and SDK versions. Pin the toolchain and vcpkg revision,
-install static FreeType, retain the CRT flag and key caches by versions, triplet
-and lockfile. Run the four baseline commands without weakening diagnostics.
-Identify the tested release executable by commit and checksum. Keep desktop-only
-validation separate when no interactive session exists.
+**[Phase 2B](phase2b-local-ci-draft.md) completed local draft preparation.**
+The manual Windows Core/tooling draft is inert and passed local static checks.
+The [activation handoff](ci/local-draft-contract.md) keeps hosted execution
+deferred. Resolve the exact MSVC installation and image selection, qualify
+a fresh static native build without binary caches and demonstrate a clean
+Windows checkout before claiming reproducibility. Only an explicitly authorized
+successful hosted run with the reviewed SHA and a run link can qualify hosted
+Core. Keep Desktop separate on a reserved interactive machine and bind any
+artifact decision to the tested bytes. Publication remains unqualified.
+Carry the local-only rule into every handoff.
 
-**Accept the local workflow** when a clean Windows checkout can repeat the
-steps and produce a tested artifact. Publishing the workflow for execution
-is a later owner decision. Record remote CI as green only after a successful
-run for the same SHA, with a link to that run.
+The next separately commissioned **local** work can begin at Phase 3.
+It need not wait for hosted authorization. Keep the ImGui frontend in place
+through that milestone.
 
 ## 3. Separate the smallest shared core
 

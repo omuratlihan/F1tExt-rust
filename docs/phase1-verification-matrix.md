@@ -41,9 +41,7 @@ A reproducible integrity, security, incorrect association or input defect in sco
 | Handle recycling and automatic fallback, untested | Handle invalidation and explicit backends exercised. Neither actual reuse nor automatic fallback established. | Use isolated window creation/destruction, observe real reuse if it occurs and check stale state never transfers. In a disposable failure environment observe DX11 initialization failure, cleanup and automatic OpenGL selection or explicit safe failure. Require correct input, render, shutdown and no stale capture state. | Graphics owner, before fallback claims |
 | High-DPI text and old preferences, limitation | A fixed atlas can soften enlarged glyphs. Legacy physical sizes interpreted as logical can enlarge the restored window. | Compare synthetic legacy sizes and new saves on small and high-DPI screens. Require reachable controls, legible text and stable subsequent save/reload. Record any clipping as a parity issue. No font or preference redesign here. | UI owner, parity review |
 
-## Phase 2 acceptance proposal
-
-Planning only. No workflow or runner change is part of this audit.
+## Phase 2 handoff and repeat criteria
 
 **Phase 2A handoff.** Core, all 16 local Desktop groups and independent
 candidate extraction with offline smoke passed on the same executable.
@@ -56,8 +54,15 @@ of the candidate. A headless run cannot satisfy Desktop or the extraction
 smoke check. Hosted CI remains DEFERRED until explicit owner reauthorization,
 including after January 1, 2027. No replacement cloud CI, hosted or self-hosted
 Actions runners, publication, paid capacity, remote writes or check bypass.
-Keep this policy in subsequent phase handoffs. A later local draft needs its
-own commission. The longer reliability repeats below are for relevant changes.
+Keep this policy in subsequent phase handoffs.
+
+**[Phase 2B](phase2b-local-ci-draft.md) passed local static review.**
+The [manual Core/tooling draft](ci/local-draft-contract.md) remains inactive.
+No new Rust or Desktop result. A future trial requires owner approval of
+the exact revisions, compatible MSVC/SDK/shell and fresh native evidence.
+Hosted Desktop is outside the job. Public release and path/privacy review
+remain UNQUALIFIED. Local Phase 3 work can proceed under a separate commission.
+The longer reliability repeats below are for relevant changes.
 
 1. Start with a clean local Windows x64 MSVC checkout. Pin the approved Rust toolchain, MSVC, SDK, vcpkg revision, static FreeType triplet and CRT flag. Check lockfile and source manifests before and after the build. Use approved cached dependencies offline. Reject lock drift or changed graphics inputs without review.
 2. Run formatting, all-target strict Clippy with warnings denied, locked parallel tests in both profiles and the locked release build. Compare complete names, bodies and results against the accepted baseline. Investigate any removed or changed assertion. Repeat three times per profile and retain the focused ten-plus-one backup gate for reliability changes. A serialized diagnostic cannot replace parallel passes.
@@ -66,4 +71,4 @@ own commission. The longer reliability repeats below are for relevant changes.
 5. Record exact commands, tool versions, exit codes, timing and raw counters. Minimize and redact evidence. Keep private paths, secrets and account data out of exports. Bind the tested executable and every reviewed source to hashes, verify the manifest and test the same artifact used for release decisions. A digest establishes identity only.
 6. A later hosted decision requires explicit owner authorization and success for the exact reviewed revision under all applicable required checks. Preserve failed runs and separately report local and hosted status. A reproducible local build alone cannot satisfy a hosted gate.
 
-For a separately commissioned Phase 2, use a fresh Windows thread with GPT-6.3 Astra at Max if available. Assign two independent read-only GPT-6.3 Astra reviewers at xhigh, one for the locked toolchain, build and artifact provenance, the other for offline regression coverage, GUI isolation and evidence privacy. Carry the local-only constraint forward.
+For the next local milestone, see [the shared core boundary](rust-migration-roadmap.md#3-separate-the-smallest-shared-core). Preserve the offline regression baseline and review test inventory changes explicitly.
