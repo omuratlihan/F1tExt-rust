@@ -61,7 +61,7 @@ The [manual Core/tooling draft](ci/local-draft-contract.md) remains inactive.
 No new Rust or Desktop result. A future trial requires owner approval of
 the exact revisions, compatible MSVC/SDK/shell and fresh native evidence.
 Hosted Desktop is outside the job. Public release and path/privacy review
-remain UNQUALIFIED. Local Phase 3 work can proceed under a separate commission.
+remain UNQUALIFIED.
 
 **[Phase 2C](phase2c-github-sync-preflight.md) synchronized the integration
 branch and completed CI preflight.** Both reviewers cleared the
@@ -73,6 +73,13 @@ Hosted native bootstrap and Desktop were NOT RUN. Hosted Core remains DEFERRED.
 The existing Core, Desktop and package results belong only to their original
 inputs and executable. Public release remains UNQUALIFIED.
 
+**[Phase 3](phase3-shared-core-stats-worker.md) passed locally for Stats coordination.**
+Core passed 157 original and eight additional tests in each profile. The
+worker drives multiple screens and shares the final exit flag. All 16 Desktop
+groups passed on the sealed Core executable. Supplemental DX11 and OpenGL
+runs exercised native Stats loading, timeout, retry and rejection of delayed
+results across reconnects. The Phase 2A package remains historical.
+
 The longer reliability repeats below are for relevant changes.
 
 1. Start with a clean local Windows x64 MSVC checkout. Pin the approved Rust toolchain, MSVC, SDK, vcpkg revision, static FreeType triplet and CRT flag. Check lockfile and source manifests before and after the build. Use approved cached dependencies offline. Reject lock drift or changed graphics inputs without review.
@@ -82,4 +89,4 @@ The longer reliability repeats below are for relevant changes.
 5. Record exact commands, tool versions, exit codes, timing and raw counters. Minimize and redact evidence. Keep private paths, secrets and account data out of exports. Bind the tested executable and every reviewed source to hashes, verify the manifest and test the same artifact used for release decisions. A digest establishes identity only.
 6. A later hosted decision requires explicit owner authorization and success for the exact reviewed revision under all applicable required checks. Preserve failed runs and separately report local and hosted status. A reproducible local build alone cannot satisfy a hosted gate.
 
-For the next local milestone, see [the shared core boundary](rust-migration-roadmap.md#3-separate-the-smallest-shared-core). Preserve the offline regression baseline and review test inventory changes explicitly.
+For the next read-only Stats slice, see [the shared core boundary](rust-migration-roadmap.md#3-separate-the-smallest-shared-core). Preserve the offline regression baseline and review test inventory changes explicitly.

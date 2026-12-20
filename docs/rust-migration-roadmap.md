@@ -170,15 +170,17 @@ stayed at `199da0e311e98fe193295783f24b15e0193e6207`. The draft stays inert.
 Default-branch integration and a single hosted qualification require separate
 owner approvals.
 
-The next separately commissioned **local** work can begin at Phase 3.
-It need not wait for hosted authorization. Keep the ImGui frontend in place
-through that milestone.
-
 ## 3. Separate the smallest shared core
 
-Start at `stats::{Job, Model, Service}` and the `main.rs` worker and `Update`
-boundaries. Extract only the coordination both frontends need, including session
-changes, cancellation, result routing and retry state. Keep the blocking clients,
+**[Phase 3](phase3-shared-core-stats-worker.md) passed locally for the first slice.**
+The ImGui frontend now uses `stats::worker` for serial dispatch, session
+changes and result routing. Core and all 16 Desktop groups passed, along
+with offline Stats reconnect and recovery on DX11 and OpenGL.
+
+Next isolate the read-only history and detail presentation state, including
+selection, loading, empty results, errors and retry. Keep the existing ImGui
+screen and test session changes before adding a frontend. Other workers and
+the rest of the model remain separate work. Keep the blocking clients,
 channels and existing service modules. Leave widgets, window events, rendering,
 font resources and clipboard adapters with the frontend. Isolate the
 `winit::Window` dependency in capture exclusion from other platform operations.

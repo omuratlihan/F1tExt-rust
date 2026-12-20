@@ -32,7 +32,10 @@ mod windows_ops;
 
 use imgui_winit_support::WinitPlatform;
 use preferences::CloseAction;
-use stats::{Job, Model, Service};
+use stats::{
+    Job, Model, Service,
+    worker::{self, Event as StatsEvent},
+};
 use std::{
     sync::mpsc,
     time::{Duration, Instant},
@@ -47,29 +50,13 @@ use winit::{
 const APP_NAME: &str = "F1tExt R";
 
 enum Update {
-    Session(Model, String),
-    Completed(Model, String),
-    Draft(u64, champ_select::Panel),
-    Lobby(u64, game::Panel),
+    Stats(Box<StatsEvent>),
     Clients(lcu::Result<Vec<(u32, String)>>),
-    MiscData {
-        generation: u64,
-        minimap: Option<f32>,
-        champions: std::sync::Arc<[(u64, String)]>,
-    },
     Honor(u64, String),
     Bench(champ_select::BenchChoice, String),
     Automation(Option<automation::Update>),
     Postgame(u64, u64, postgame::Update),
-    ReportData {
-        generation: u64,
-        game_id: u64,
-        review: reports::Model,
-        error: String,
-    },
     Counter(u64, counter::Request, Result<counter::Results, String>),
-    CounterAvailability(u64, u64, u64, Option<std::sync::Arc<[u64]>>, String),
-    LocalNotice(String),
     Patch {
         session: u64,
         prefix: String,
@@ -393,6 +380,7 @@ enum WindowMode {
     WindowTest { active: bool },
     Smoke,
     PreferencesTest,
+    StatsTest,
     PatchTest,
     CounterTest,
     BotTest,
@@ -412,6 +400,7 @@ fn run_window(
     let launched = Instant::now();
     let smoke = matches!(mode, WindowMode::Smoke);
     let offline = matches!(mode, WindowMode::PreferencesTest);
+    let stats_test = matches!(mode, WindowMode::StatsTest);
     let patch_test = matches!(mode, WindowMode::PatchTest);
     let mut counter_test =
         matches!(mode, WindowMode::CounterTest).then(counter::fixture::Fixture::default);
@@ -482,17 +471,10 @@ fn run_window(
         cursor,
     );
 
-    let (tx, rx) = mpsc::sync_channel::<(u64, Job)>(1);
-    let (patch_tx, patch_rx) = mpsc::sync_channel::<patch::Query>(1);
-    let mut patch_rx = Some(patch_rx);
     let patch_events = proxy.clone();
     let client_events = proxy.clone();
-    let game_visible = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let poll_game = game_visible.clone();
-    let misc_visible = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let poll_misc = misc_visible.clone();
     let closing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let worker_closing = closing.clone();
+    let (requests, inbox) = worker::channel(closing.clone());
     let (ready_tx, ready_rx) = ready::channel(closing.clone());
     let honor_events = proxy.clone();
     let counter_events = proxy.clone();
@@ -532,192 +514,15 @@ fn run_window(
             )
         })
     });
-    let worker = client_worker.then(|| {
-        let patch_rx = patch_rx.take().unwrap();
-        std::thread::spawn(move || {
-            let mut lcu = lcu::Lcu::new(lcu::lockfile());
-            let mut stats = Service::with_close_flag(worker_closing.clone());
-            let mut seen = None;
-            let mut next_identity = Instant::now();
-            let mut next_invites = Instant::now();
-            let mut misc_prefetched = false;
-            while !worker_closing.load(std::sync::atomic::Ordering::Relaxed) {
-                let (connected, mut message) = match lcu.refresh() {
-                    Ok(connected) => (connected, String::new()),
-                    Err(error) => (false, error),
-                };
-                if seen != Some((lcu.generation, connected)) {
-                    seen = Some((lcu.generation, connected));
-                    stats.reset(lcu.generation, connected);
-                    stats.model.binding = lcu.binding();
-                    next_identity = Instant::now();
-                    next_invites = Instant::now();
-                    misc_prefetched = false;
-                    if !connected
-                        && proxy
-                            .send_event(Update::Session(stats.model.clone(), message.clone()))
-                            .is_err()
-                    {
-                        break;
-                    }
-                }
-                if connected
-                    && Instant::now() >= next_identity
-                    && stats.model.player.name.is_empty()
-                {
-                    message = stats.identify(&mut lcu).err().unwrap_or_default();
-                    if lcu.refresh().ok() != Some(true) || lcu.generation != stats.model.generation
-                    {
-                        continue;
-                    }
-                    next_identity = Instant::now() + Duration::from_secs(3);
-                    if proxy
-                        .send_event(Update::Session(stats.model.clone(), message))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                if let Ok(query) = patch_rx.try_recv()
-                    && query.current(&stats.model)
-                    && !worker_closing.load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    let result = query.read(&mut lcu);
-                    if lcu.refresh().ok() != Some(true) || lcu.generation != query.generation {
-                        continue;
-                    }
-                    query.respond(result);
-                }
-                match rx.recv_timeout(Duration::from_secs(1)) {
-                    _ if worker_closing.load(std::sync::atomic::Ordering::Relaxed) => break,
-                    // The session reset already releases the old loading state. Never
-                    // label a stale queued job's completion with the new model.
-                    Ok((generation, _)) if generation != stats.model.generation => continue,
-                    Ok((generation, job)) => {
-                        let report_load = match &job {
-                            Job::Reports(reports::Action::Load(game_id)) => Some(*game_id),
-                            _ => None,
-                        };
-                        let counter_session = match &job {
-                            Job::CounterPickable(_, session, attempt) => {
-                                // Deliver draft changes independently. An obsolete availability
-                                // reply must neither replace the draft nor hide a game change.
-                                if let Some(draft) = stats.refresh_draft(&mut lcu)
-                                    && proxy.send_event(Update::Draft(generation, draft)).is_err()
-                                {
-                                    break;
-                                }
-                                Some((*session, *attempt))
-                            }
-                            _ => None,
-                        };
-                        let cleanup = matches!(
-                            job,
-                            Job::Control(
-                                controls::Action::Cleanup(_) | controls::Action::LaunchLegacy
-                            )
-                        );
-                        let error = stats.run(&mut lcu, job).err().unwrap_or_default();
-                        let local_notice = cleanup.then(|| {
-                            if error.is_empty() {
-                                stats.model.controls.notice.clone()
-                            } else {
-                                error.clone()
-                            }
-                        });
-                        if lcu.refresh().ok() != Some(true)
-                            || lcu.generation != stats.model.generation
-                        {
-                            stats.reset(lcu.generation, false);
-                            seen = None;
-                        }
-                        let completed = if let Some(game_id) = report_load {
-                            Update::ReportData {
-                                generation,
-                                game_id,
-                                review: stats.model.reports.clone(),
-                                error,
-                            }
-                        } else if let Some((session, attempt)) = counter_session {
-                            Update::CounterAvailability(
-                                generation,
-                                session,
-                                attempt,
-                                // Only the matching receipt can publish these IDs.
-                                stats.model.draft.pickable.take(),
-                                error,
-                            )
-                        } else {
-                            Update::Completed(stats.model.clone(), error)
-                        };
-                        if proxy.send_event(completed).is_err() {
-                            break;
-                        }
-                        if let Some(notice) = local_notice
-                            && proxy.send_event(Update::LocalNotice(notice)).is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if connected && poll_game.load(std::sync::atomic::Ordering::Relaxed) {
-                            let generation = stats.model.generation;
-                            if let Some(draft) = stats.refresh_draft(&mut lcu) {
-                                if draft.phase != "Lobby" {
-                                    stats.model.game.bots = Default::default();
-                                }
-                                if proxy.send_event(Update::Draft(generation, draft)).is_err() {
-                                    break;
-                                }
-                            }
-                            if matches!(
-                                stats.model.draft.phase.as_str(),
-                                "None" | "Lobby" | "Matchmaking" | "ReadyCheck" | "ChampSelect"
-                            ) && Instant::now() >= next_invites
-                            {
-                                let mut panel = stats.model.game.clone();
-                                if panel.queues.is_empty() {
-                                    panel.queues =
-                                        game::queues(&mut lcu, generation).unwrap_or_default();
-                                }
-                                let _ = game::refresh_invites(&mut lcu, generation, &mut panel);
-                                if panel != stats.model.game {
-                                    stats.model.game = panel.clone();
-                                    if proxy.send_event(Update::Lobby(generation, panel)).is_err() {
-                                        break;
-                                    }
-                                }
-                                next_invites = Instant::now() + Duration::from_secs(3);
-                            }
-                        }
-                        if connected
-                            && !misc_prefetched
-                            && poll_misc.load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            misc_prefetched = true;
-                            let generation = stats.model.generation;
-                            if stats.model.controls.minimap.is_none() {
-                                stats.model.controls.minimap =
-                                    controls::read_minimap(&mut lcu, generation).ok();
-                            }
-                            stats.load_champion_catalog(&mut lcu);
-                            if proxy
-                                .send_event(Update::MiscData {
-                                    generation,
-                                    minimap: stats.model.controls.minimap,
-                                    champions: stats.model.draft.champions.clone(),
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        })
-    });
+    let emit = move |event| proxy.send_event(Update::Stats(Box::new(event))).is_ok();
+    let (worker, patch_rx, stats_release) = if client_worker {
+        (Some(inbox.start(emit)), None, None)
+    } else if stats_test {
+        let (worker, release) = worker::fixture::start(inbox, emit);
+        (Some(worker), None, Some(release))
+    } else {
+        (None, Some(inbox.into_patch_receiver()), None)
+    };
 
     let mut model = if capture.is_some() || patch_test || counter_test.is_some() {
         fixture()
@@ -855,6 +660,7 @@ fn run_window(
             .map(|path| format!("Executable renamed to {}", path.display()))
             .unwrap_or_else(|error| error);
     }
+    let mut stale_stats = 0;
     let mut loading = None;
     let mut error = String::new();
     let mut frame_time = Instant::now();
@@ -932,39 +738,101 @@ fn run_window(
         match event {
             Event::UserEvent(update) => {
                 let (mut next, status) = match update {
-                    Update::Session(ref next, _) | Update::Completed(ref next, _)
-                        if next.generation < model.generation =>
-                    {
-                        return;
-                    }
-                    Update::Session(next, status) => {
-                        if loading.is_none() {
-                            view.bot_selection.foreground = false;
+                    Update::Stats(event) => {
+                        if !event.accept(&model, &mut loading) {
+                            if stats_test {
+                                stale_stats += 1;
+                                println!("Stats ignored stale response");
+                                window.request_redraw();
+                            }
+                            return;
                         }
-                        (next, status)
-                    }
-                    Update::Completed(next, status) => {
-                        loading = None;
-                        (next, status)
-                    }
-                    Update::Draft(generation, mut draft) => {
-                        if model.generation == generation {
-                            if draft.phase != "Lobby" {
-                                model.game.bots = Default::default();
+                        match *event {
+                            StatsEvent::Session(next, status) => {
+                                if loading.is_none() {
+                                    view.bot_selection.foreground = false;
+                                }
+                                (next, status)
                             }
-                            view.sync_draft(&model.draft, &draft);
-                            if view.availability_ready(&model.draft) {
-                                draft.pickable = model.draft.pickable.clone();
+                            StatsEvent::Completed(_, next, status) => (next, status),
+                            StatsEvent::Draft(_, mut draft) => {
+                                if draft.phase != "Lobby" {
+                                    model.game.bots = Default::default();
+                                }
+                                view.sync_draft(&model.draft, &draft);
+                                if view.availability_ready(&model.draft) {
+                                    draft.pickable = model.draft.pickable.clone();
+                                }
+                                if draft.phase == "InProgress" {
+                                    view.honor_status.clear();
+                                    view.postgame_status.clear();
+                                }
+                                model.draft = draft;
+                                settle_frames = 1;
+                                window.request_redraw();
+                                return;
                             }
-                            if draft.phase == "InProgress" {
-                                view.honor_status.clear();
-                                view.postgame_status.clear();
+                            StatsEvent::ReportData {
+                                generation: _,
+                                game_id,
+                                review,
+                                error: report_error,
+                            } => {
+                                if view.ready.report_review
+                                    && let Some(pending) = pending_report.as_mut()
+                                    && pending.game_id == game_id
+                                    && pending.in_flight
+                                {
+                                    if report_error.is_empty() {
+                                        model.reports = review;
+                                        pending_report = None;
+                                    } else if pending.attempts < 6 {
+                                        pending.in_flight = false;
+                                        pending.due = Instant::now()
+                                            + Duration::from_secs(1 << pending.attempts.min(5));
+                                    } else {
+                                        view.postgame_status =
+                                            format!("Report review unavailable: {report_error}");
+                                        pending_report = None;
+                                    }
+                                    settle_frames = settle_frames.max(2);
+                                    window.request_redraw();
+                                }
+                                return;
                             }
-                            model.draft = draft;
-                            settle_frames = 1;
-                            window.request_redraw();
+                            StatsEvent::CounterAvailability(_, session, attempt, ids, message) => {
+                                if view.finish_availability(&model, session, attempt, message) {
+                                    model.draft.pickable = ids;
+                                    settle_frames = settle_frames.max(2);
+                                    window.request_redraw();
+                                }
+                                return;
+                            }
+                            StatsEvent::Lobby(_, lobby) => {
+                                model.game = lobby;
+                                settle_frames = 1;
+                                window.request_redraw();
+                                return;
+                            }
+                            StatsEvent::MiscData {
+                                generation: _,
+                                minimap,
+                                champions,
+                            } => {
+                                model.controls.minimap = minimap;
+                                model.draft.champions = champions;
+                                view.minimap_requested = true;
+                                if view.misc_visible || view.game_visible {
+                                    window.request_redraw();
+                                }
+                                return;
+                            }
+                            StatsEvent::LocalNotice(status) => {
+                                view.local_status = status;
+                                window.request_redraw();
+                                return;
+                            }
                         }
-                        return;
                     }
                     Update::Postgame(
                         _,
@@ -1010,56 +878,9 @@ fn run_window(
                         }
                         return;
                     }
-                    Update::ReportData {
-                        generation,
-                        game_id,
-                        review,
-                        error: report_error,
-                    } => {
-                        if model.generation == generation
-                            && view.ready.report_review
-                            && let Some(pending) = pending_report
-                                .as_mut()
-                                .filter(|pending| pending.game_id == game_id && pending.in_flight)
-                        {
-                            if report_error.is_empty() {
-                                model.reports = review;
-                                pending_report = None;
-                            } else if pending.attempts < 6 {
-                                pending.in_flight = false;
-                                pending.due = Instant::now()
-                                    + Duration::from_secs(1 << pending.attempts.min(5));
-                            } else {
-                                view.postgame_status =
-                                    format!("Report review unavailable: {report_error}");
-                                pending_report = None;
-                            }
-                            settle_frames = settle_frames.max(2);
-                            window.request_redraw();
-                        }
-                        return;
-                    }
                     Update::Counter(session, request, result) => {
                         if view.finish_counter(&model, session, request, result) {
                             settle_frames = settle_frames.max(2);
-                            window.request_redraw();
-                        }
-                        return;
-                    }
-                    Update::CounterAvailability(generation, session, attempt, ids, message) => {
-                        if model.generation == generation
-                            && view.finish_availability(&model, session, attempt, message)
-                        {
-                            model.draft.pickable = ids;
-                            settle_frames = settle_frames.max(2);
-                            window.request_redraw();
-                        }
-                        return;
-                    }
-                    Update::Lobby(generation, lobby) => {
-                        if model.generation == generation {
-                            model.game = lobby;
-                            settle_frames = 1;
                             window.request_redraw();
                         }
                         return;
@@ -1071,21 +892,6 @@ fn run_window(
                         {
                             view.clients = clients;
                             if view.misc_visible {
-                                window.request_redraw();
-                            }
-                        }
-                        return;
-                    }
-                    Update::MiscData {
-                        generation,
-                        minimap,
-                        champions,
-                    } => {
-                        if model.generation == generation {
-                            model.controls.minimap = minimap;
-                            model.draft.champions = champions;
-                            view.minimap_requested = true;
-                            if view.misc_visible || view.game_visible {
                                 window.request_redraw();
                             }
                         }
@@ -1127,11 +933,6 @@ fn run_window(
                         if changed && view.game_visible {
                             window.request_redraw();
                         }
-                        return;
-                    }
-                    Update::LocalNotice(status) => {
-                        view.local_status = status;
-                        window.request_redraw();
                         return;
                     }
                     Update::Patch {
@@ -1190,7 +991,7 @@ fn run_window(
                     });
                     if let Some(job) = job {
                         loading = Some(job.label());
-                        let _ = tx.try_send((model.generation, job));
+                        let _ = requests.try_submit(model.generation, job);
                     } else if smoke_idle_until.is_none() && loading.is_none() {
                         println!(
                             "Window smoke: {} matches, {} players, shared search ready={}",
@@ -1265,6 +1066,7 @@ fn run_window(
                 let counter_status = counter_test.as_ref().map(|test| test.status(&view));
                 let was_misc_visible = view.misc_visible;
                 let was_process_menu_open = view.process_menu_open;
+                let mut submitted = None;
                 if view.saves.pending() {
                     close_action =
                         ui::save_failure(ui, &view.saves.error, std::mem::take(&mut open_recovery));
@@ -1286,21 +1088,42 @@ fn run_window(
                             ui.checkbox("Launch client without admin", &mut view.prefs.no_admin);
                             ui.text_wrapped(&view.saves.error);
                         });
-                } else if let Some(job) = view.draw(
-                    ui,
-                    &model,
-                    loading,
-                    &error,
-                    (capture.is_some() && !capture_game) || smoke,
-                    counter_status.as_deref().or(patch_test.then_some(
+                } else if let Some(release) = &stats_release {
+                    if loading.is_some() && ui.is_key_pressed_no_repeat(imgui::Key::Enter) {
+                        let _ = release.try_send(());
+                    }
+                    submitted = ui
+                        .window("Offline Stats")
+                        .position([0., 0.], imgui::Condition::Always)
+                        .size(ui.io().display_size, imgui::Condition::Always)
+                        .build(|| {
+                            ui.text(format!(
+                                "{} | Refresh ranked, then press Enter",
+                                model.player.name
+                            ));
+                            view.stats_page(ui, &model, loading, &error)
+                        })
+                        .flatten()
+                        .filter(|job| matches!(job, Job::Rank) && model.ranks.is_empty());
+                } else {
+                    let help = counter_status.as_deref().or(patch_test.then_some(
                         "The first patch request fails. Press Enter during the retry to deliver a fixture response."
-                    )),
-                ) {
+                    ));
+                    submitted = view.draw(
+                        ui,
+                        &model,
+                        loading,
+                        &error,
+                        (capture.is_some() && !capture_game) || smoke,
+                        help,
+                    );
+                }
+                if let Some(job) = submitted {
                     let background = matches!(&job, Job::CounterPickable(..));
                     let bot_job =
                         matches!(&job, Job::AddBot(_) | Job::LoadBots | Job::CreateRoom(_));
                     let label = job.label();
-                    if tx.try_send((model.generation, job)).is_ok() {
+                    if requests.try_submit(model.generation, job) {
                         if !background {
                             view.bot_selection.foreground = bot_job;
                             loading = Some(label);
@@ -1343,14 +1166,7 @@ fn run_window(
                 if let Some(test) = &counter_test {
                     passed.set(test.complete(&view));
                 }
-                game_visible.store(
-                    view.game_visible && !smoke,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-                misc_visible.store(
-                    view.misc_visible && !smoke,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
+                requests.visible(view.game_visible && !smoke, view.misc_visible && !smoke);
                 if live
                     && view.misc_visible
                     && (!was_misc_visible || (view.process_menu_open && !was_process_menu_open))
@@ -1468,6 +1284,20 @@ fn run_window(
                     return;
                 }
                 frame_count += 1;
+                if stats_test {
+                    println!(
+                        "Stats frame generation={} loading={} error={error:?} player={} ranks={:?}",
+                        model.generation, loading.is_some(), model.player.name, model.ranks
+                    );
+                    passed.set(
+                        stale_stats == 2
+                            && model.generation == 3
+                            && model.player.puuid == "Current"
+                            && loading.is_none()
+                            && error.is_empty()
+                            && model.ranks == ["Solo/Duo: Gold 0 LP"],
+                    );
+                }
                 if let Some(input) = input {
                     println!("frame={frame_count} us={} {input}", launched.elapsed().as_micros());
                 }
@@ -1508,7 +1338,7 @@ fn run_window(
             }
             Event::AboutToWait => {
                 if (client_worker || patch_test)
-                    && view.patch.poll(Instant::now(), &model, &patch_tx)
+                    && view.patch.poll(Instant::now(), &model, &requests.patch)
                 {
                     if patch_test
                         && !fixture_failed
@@ -1543,13 +1373,10 @@ fn run_window(
                     && loading.is_none()
                     && Instant::now() >= pending.due
                 {
-                    if tx
-                        .try_send((
-                            pending.generation,
-                            Job::Reports(reports::Action::Load(pending.game_id)),
-                        ))
-                        .is_ok()
-                    {
+                    if requests.try_submit(
+                        pending.generation,
+                        Job::Reports(reports::Action::Load(pending.game_id)),
+                    ) {
                         pending.in_flight = true;
                         pending.attempts += 1;
                     } else {
@@ -1634,7 +1461,10 @@ fn run_window(
         }
     })?;
     if let Some(worker) = worker {
-        let _ = worker.join();
+        let result = worker.join();
+        if stats_test && result.is_err() {
+            return Err("Offline Stats worker failed".into());
+        }
     }
     if let Some(worker) = ready_worker {
         let _ = worker.join();
@@ -1645,6 +1475,42 @@ fn run_window(
         return Err("Window verification did not finish".into());
     }
     Ok(())
+}
+
+// Reserve the fixture namespace before processing any live diagnostic switches.
+fn stats_test_backend(args: &[String]) -> Option<Result<bool, &'static str>> {
+    if !args
+        .iter()
+        .any(|arg| arg.to_ascii_lowercase().starts_with("--stats-test"))
+    {
+        return None;
+    }
+    Some(match args {
+        [arg] if arg == "--stats-test" => Ok(false),
+        [arg] if arg == "--stats-test-opengl" => Ok(true),
+        _ => Err("Run --stats-test or --stats-test-opengl alone"),
+    })
+}
+
+#[test]
+fn stats_fixture_rejects_malformed_or_combined_modes_before_live_dispatch() {
+    assert_eq!(stats_test_backend(&[]), None);
+    assert_eq!(
+        stats_test_backend(&["--stats-test".into()]),
+        Some(Ok(false))
+    );
+    assert_eq!(
+        stats_test_backend(&["--stats-test-opengl".into()]),
+        Some(Ok(true))
+    );
+    for args in [
+        vec!["--stats-test=bad".into()],
+        vec!["--stats-test-openGl".into()],
+        vec!["--probe".into(), "--stats-test".into()],
+        vec!["--stats-test-opengl".into(), "--smoke".into()],
+    ] {
+        assert!(matches!(stats_test_backend(&args), Some(Err(_))));
+    }
 }
 
 fn main() {
@@ -1668,7 +1534,12 @@ fn main() {
             }
         }
     }
-    let result = if args.iter().any(|arg| arg == "--counter-test") {
+    let result = if let Some(backend) = stats_test_backend(&args) {
+        match backend {
+            Ok(gl) => run_window(WindowMode::StatsTest, false, None, false, false, gl, false),
+            Err(message) => Err(message.into()),
+        }
+    } else if args.iter().any(|arg| arg == "--counter-test") {
         if args.len() != 1 {
             Err("Run --counter-test alone".into())
         } else {

@@ -158,13 +158,11 @@ pub struct Lcu {
     http: Option<Client>,
     pub generation: u64,
     pub requests: u64,
-    #[cfg(test)]
     mock: Option<std::collections::VecDeque<MockRequest>>,
     #[cfg(test)]
     pub after_mock: Option<AfterMock>,
 }
 
-#[cfg(test)]
 pub(crate) struct MockRequest {
     pub method: reqwest::Method,
     pub endpoint: &'static str,
@@ -191,14 +189,12 @@ impl Lcu {
             http: None,
             generation: 0,
             requests: 0,
-            #[cfg(test)]
             mock: None,
             #[cfg(test)]
             after_mock: None,
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn mocked(steps: impl IntoIterator<Item = MockRequest>) -> Self {
         let mut lcu = Self::new(PathBuf::new());
         lcu.generation = 1;
@@ -234,6 +230,11 @@ impl Lcu {
     }
 
     pub fn refresh(&mut self) -> Result<bool> {
+        // The offline Stats driver supplies its own session changes. A scripted
+        // client must never fall through to process or lockfile discovery.
+        if self.mock.is_some() {
+            return Err("Offline client".into());
+        }
         let pid = self
             .process
             .unwrap_or_else(|| if self.riot { 0 } else { selected_process() });
@@ -288,13 +289,13 @@ impl Lcu {
         endpoint: &str,
         body: Option<&Value>,
     ) -> Result<Value> {
-        #[cfg(test)]
         if let Some(requests) = &mut self.mock {
             assert_eq!(generation, self.generation);
             let step = requests.pop_front().expect("unexpected mock request");
             assert_eq!(method, step.method);
             assert_eq!(endpoint, step.endpoint);
             assert_eq!(body, step.body.as_ref());
+            #[cfg(test)]
             if let Some(after) = &mut self.after_mock {
                 after(endpoint);
             }

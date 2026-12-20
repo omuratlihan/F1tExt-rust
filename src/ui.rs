@@ -2915,13 +2915,7 @@ impl View {
                             imgui::TabItemFlags::SET_SELECTED
                         };
                         if let Some(_tab) = ui.tab_item_with_flags("Stats", None, flags) {
-                            if let Some(label) = loading {
-                                ui.text_disabled(label);
-                            }
-                            status(ui, error);
-                            let _disabled =
-                                ui.begin_disabled(loading.is_some() || !model.connected);
-                            action = self.stats(ui, model);
+                            action = self.stats_page(ui, model, loading, error);
                         }
                         self.opened = true;
                         if let Some(_tab) = ui.tab_item("Misc") {
@@ -2946,7 +2940,19 @@ impl View {
             });
         action
     }
-    fn stats(&mut self, ui: &Ui, m: &Model) -> Option<Job> {
+
+    pub fn stats_page(
+        &mut self,
+        ui: &Ui,
+        m: &Model,
+        loading: Option<&str>,
+        error: &str,
+    ) -> Option<Job> {
+        if let Some(label) = loading {
+            ui.text_disabled(label);
+        }
+        status(ui, error);
+        let _disabled = ui.begin_disabled(loading.is_some() || !m.connected);
         let mut job = None;
         let style = ui.clone_style();
         let width = ui.window_size()[0] - style.window_padding[0] * 2.;

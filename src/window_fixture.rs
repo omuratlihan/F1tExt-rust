@@ -1,5 +1,5 @@
 //! Inert offline workload and optional input receipts for isolated test windows.
-use crate::Update;
+use crate::{StatsEvent, Update};
 use std::{
     sync::mpsc,
     thread,
@@ -47,7 +47,9 @@ impl Worker {
             {
                 number += 1;
                 if proxy
-                    .send_event(Update::LocalNotice(format!("Offline update {number}")))
+                    .send_event(Update::Stats(Box::new(StatsEvent::LocalNotice(format!(
+                        "Offline update {number}"
+                    )))))
                     .is_err()
                 {
                     break;
@@ -113,7 +115,11 @@ impl Fixture {
     ) -> bool {
         match event {
             Event::NewEvents(_) => self.counts.wakes += 1,
-            Event::UserEvent(Update::LocalNotice(_)) => self.counts.workers += 1,
+            Event::UserEvent(Update::Stats(event))
+                if matches!(**event, StatsEvent::LocalNotice(_)) =>
+            {
+                self.counts.workers += 1
+            }
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::RedrawRequested => self.counts.redraws += 1,
                 WindowEvent::Resized(size) => {
