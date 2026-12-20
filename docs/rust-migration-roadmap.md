@@ -11,7 +11,7 @@ records the starting revision, observed limitations and source references.
 until January 1, 2027. Keep this rule in each handoff until the owner
 explicitly reauthorizes hosted work, even after that date. Use the local
 Windows machine. No pushes, PR creation or updates, GitHub-hosted or
-self-hosted Actions runs, reruns, releases or compute purchases. Preserve
+self-hosted Actions runs, reruns, replacement cloud CI, releases or compute purchases. Preserve
 all required checks without bypass or weakening.
 
 ## 0. Establish the baseline
@@ -136,6 +136,18 @@ afterward. Run the full locked suite and record any remaining conditional risks
 with their missing evidence.
 
 ## 2. Make Windows checks reproducible
+
+Phase 1.8 was checkpointed locally at
+`45de2529f7a144bf439bec6f37a15a130f8c6d4f` with the nine reviewed paths.
+**Phase 2A passed local Windows and offline acceptance.**
+Use [local verification](local-verification.md) for the maintained Core,
+reserved Desktop and candidate commands. The [Phase 2A record](phase2a-local-verification-artifacts.md)
+distinguishes measured inputs from unknown native build history. Its scope
+is one local Windows profile. Clean-machine reproduction remains a later gate.
+Phase 2B may prepare a workflow draft locally under a separate commission.
+Keep Core independent of focus and run Desktop on an explicitly reserved
+interactive machine. No activation, publication or automatic reauthorization.
+Carry this restriction into every handoff until the owner lifts it.
 
 Prepare a reviewable local workflow for an explicit Windows runner and x64 MSVC
 target. Record Rust, MSVC and SDK versions. Pin the toolchain and vcpkg revision,

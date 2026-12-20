@@ -45,6 +45,20 @@ A reproducible integrity, security, incorrect association or input defect in sco
 
 Planning only. No workflow or runner change is part of this audit.
 
+**Phase 2A handoff.** Core, all 16 local Desktop groups and independent
+candidate extraction with offline smoke passed on the same executable.
+The interrupted first attempt remains separately recorded. The reusable command is
+`pwsh -NoProfile -File scripts/verify-local.ps1 -Suite Core`.
+Use the [operating instructions](local-verification.md) for the separate
+tooling controls and reserved interactive Desktop run on the same Core ID.
+The [local record](phase2a-local-verification-artifacts.md) covers the scope
+of the candidate. A headless run cannot satisfy Desktop or the extraction
+smoke check. Hosted CI remains DEFERRED until explicit owner reauthorization,
+including after January 1, 2027. No replacement cloud CI, hosted or self-hosted
+Actions runners, publication, paid capacity, remote writes or check bypass.
+Keep this policy in subsequent phase handoffs. A later local draft needs its
+own commission. The longer reliability repeats below are for relevant changes.
+
 1. Start with a clean local Windows x64 MSVC checkout. Pin the approved Rust toolchain, MSVC, SDK, vcpkg revision, static FreeType triplet and CRT flag. Check lockfile and source manifests before and after the build. Use approved cached dependencies offline. Reject lock drift or changed graphics inputs without review.
 2. Run formatting, all-target strict Clippy with warnings denied, locked parallel tests in both profiles and the locked release build. Compare complete names, bodies and results against the accepted baseline. Investigate any removed or changed assertion. Repeat three times per profile and retain the focused ten-plus-one backup gate for reliability changes. A serialized diagnostic cannot replace parallel passes.
 3. Use per-run scratch roots, exclusive fixture ownership, finite mocks, no real preferences, endpoints, accounts or native capture setting. Include CLI rejection and failure controls. Treat unexpected requests, stale results, missing receipts, leaked state and silent skipped checks as failures.

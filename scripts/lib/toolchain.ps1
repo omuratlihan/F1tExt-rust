@@ -1,0 +1,186 @@
+# The verified Windows profile uses explicit tool paths, even without VS installer registration.
+function Get-RustProfile {
+    $guard = @{RUSTUP_AUTO_INSTALL='0'}
+    $version = '1.100.1'
+    $pin = [IO.File]::ReadAllText("$Repo/rust-toolchain.toml")
+    if ($pin -notmatch '(?m)^channel = "1\.100\.1"\r?$') { throw 'Unreviewed Rust pin' }
+    $installed = (Read-Tool rustup.exe @('toolchain','list') $guard) -split '\r?\n' |
+        ForEach-Object { ($_ -split '\s')[0] }
+    $selected = "$version-$Target"
+    $origin = 'installed release'
+    try {
+        $active = Read-Tool rustup.exe @('show','active-toolchain') $guard
+        $selected = ($active -split '\s')[0]
+        $origin = 'active toolchain or override'
+    } catch {
+        if ($env:RUSTUP_TOOLCHAIN -or $_.Exception.Message -notlike "*$selected*not installed*rust-toolchain.toml*" -or
+            $selected -in $installed) { throw }
+        $selected = "stable-$Target"
+        $origin = 'installed stable alias subject to exact release checks'
+    }
+    if ($selected -cnotin $installed -or $selected -cnotin "$version-$Target","stable-$Target") {
+        throw "Unapproved or missing toolchain $selected"
+    }
+    $guard.RUSTUP_TOOLCHAIN = $selected
+    $bin = Split-Path (Read-Tool rustup.exe @('which','--toolchain',$selected,'rustc') $guard)
+    $guard.PATH = "$bin;$env:PATH"
+    $rust = [ordered]@{
+        selection=$origin; toolchain=$selected; bin=$bin; target=$Target
+        rustc=Read-Tool "$bin/rustc.exe" @('-vV') $guard
+        cargo=Read-Tool "$bin/cargo.exe" @('-vV') $guard
+        rustfmt=Read-Tool "$bin/rustfmt.exe" @('--version') $guard
+        clippy=Read-Tool "$bin/clippy-driver.exe" @('--version') $guard
+        hashes=[ordered]@{}
+    }
+    foreach ($name in 'rustc','cargo') {
+        if ($rust[$name] -cnotmatch '(?m)^release: 1\.100\.1\r?$' -or $rust[$name] -cnotmatch "(?m)^host: $Target\r?$") {
+            throw "$name release or host mismatch"
+        }
+    }
+    if ($rust.clippy -cnotmatch '^clippy 0\.1\.100 ' -or $rust.rustfmt -cnotmatch '^rustfmt 1\.11\.0-stable ') {
+        throw 'Unexpected Clippy or rustfmt component'
+    }
+    foreach ($tool in 'rustc','cargo','rustfmt','cargo-fmt','cargo-clippy','clippy-driver') {
+        $rust.hashes[$tool] = Get-Sha "$bin/$tool.exe"
+    }
+    $rust
+}
+
+function Get-VcpkgProfile {
+    if (!$env:VCPKG_ROOT -or ![IO.Path]::IsPathFullyQualified($env:VCPKG_ROOT)) { throw 'Absolute VCPKG_ROOT required' }
+    $k = (Get-Item -LiteralPath $env:VCPKG_ROOT).FullName
+    if ([IO.Path]::GetFullPath((Read-Tool git.exe @('-C',$k,'rev-parse','--show-toplevel'))) -ne $k) {
+        throw 'Unexpected vcpkg checkout'
+    }
+    $triplet = 'x64-windows-static'
+    $db = "$k/installed/vcpkg"
+    if (Get-ChildItem -LiteralPath "$db/updates" -File -Force) { throw 'Pending vcpkg status updates' }
+    $state = [ordered]@{
+        root=$k; triplet=$triplet; packageOrigin='recorded locally, producing checkout not proven'
+        revision=Read-Tool git.exe @('-C',$k,'rev-parse','HEAD')
+        dirty=!!(Read-Tool git.exe @('--no-optional-locks','-C',$k,'status','--short','--untracked-files=normal'))
+        hashes=[ordered]@{'vcpkg.exe'=Get-Sha "$k/vcpkg.exe";'installed/vcpkg/status'=Get-Sha "$db/status"}
+        packages=[ordered]@{}
+    }
+    $rows = foreach ($record in ([IO.File]::ReadAllText("$db/status") -split '\r?\n\r?\n')) {
+        $fields = @{}
+        foreach ($line in $record -split '\r?\n') {
+            if ($line -cmatch '^([\w-]+): (.*)$') { $fields[$Matches[1]] = $Matches[2] }
+        }
+        if ($fields['Status'] -ceq 'install ok installed') { $fields }
+    }
+    foreach ($name in 'freetype','brotli','bzip2','libpng','zlib','vcpkg-cmake','vcpkg-cmake-config') {
+        $arch = if ($name.StartsWith('vcpkg-')) { 'x64-windows' } else { $triplet }
+        $group = @($rows | Where-Object { $_.Package -ceq $name -and $_.Architecture -ceq $arch })
+        $base = @($group | Where-Object { !$_['Feature'] })
+        if ($base.Count -ne 1) { throw "Missing or ambiguous $name $arch" }
+        $pkg = $base[0]
+        $share = "installed/$arch/share/$name"
+        $abi = "$share/vcpkg_abi_info.txt"
+        $spdx = "$share/vcpkg.spdx.json"
+        $list = "installed/vcpkg/info/$($name)_$($pkg.Version)_$arch.list"
+        foreach ($relative in $abi,$spdx,$list) { $state.hashes[$relative] = Get-Sha "$k/$relative" }
+        $manifest = Read-JsonFile "$k/$spdx"
+        $version = $pkg.Version
+        if ($pkg['Port-Version']) { $version += "#$($pkg['Port-Version'])" }
+        $owned = [IO.File]::ReadAllLines("$k/$list")
+        if ($pkg.Abi -ne $state.hashes[$abi] -or $manifest.name -cne "$($name):$arch@$version $($pkg.Abi)") {
+            throw "ABI or version mismatch $name"
+        }
+        $features = @($group | ForEach-Object { if ($_['Feature']) { $_.Feature } } | Sort-Object)
+        $state.packages[$name] = [ordered]@{
+            version=$pkg.Version; revision=[int]$pkg['Port-Version']; features=$features; arch=$arch
+            abi=$pkg.Abi; recordedBy=$manifest.creationInfo.creators; recordedAt=$manifest.creationInfo.created
+        }
+        # Compare recorded binary files with installed bytes. BUILD_INFO and ordering hints
+        # in packages/ can disappear after vcpkg cleanup. Never infer their history from HEAD.
+        $built = "packages/$($name)_$arch"
+        foreach ($item in $manifest.files) {
+            if ($item.SPDXID -notlike 'SPDXRef-binary-file-*') { continue }
+            if ($item.fileName -cnotmatch '^\./[\w./+-]+$' -or $item.fileName.Contains('..')) { throw 'Unsafe SPDX path' }
+            $entry = "$arch/" + $item.fileName.Substring(2)
+            $relative = "installed/$entry"
+            if ($item.fileName -ceq './BUILD_INFO') {
+                $relative = "$built/BUILD_INFO"
+                if (!(Test-Path -LiteralPath "$k/$relative")) { continue }
+            } elseif ($entry -cnotin $owned) { throw "Package file ownership $entry" }
+            $sum = Get-Sha "$k/$relative"
+            if (!($item.checksums | Where-Object { $_.algorithm -eq 'SHA256' -and $_.checksumValue -eq $sum })) {
+                throw "SPDX mismatch $relative"
+            }
+            $state.hashes[$relative] = $sum
+        }
+        if (Test-Path -LiteralPath "$k/$built/BUILD_INFO") {
+            $state.hashes["$built/BUILD_INFO"] = Get-Sha "$k/$built/BUILD_INFO"
+            $info = [IO.File]::ReadAllText("$k/$built/BUILD_INFO")
+            if ($arch -eq $triplet -and ($info -notmatch 'CRTLinkage: static' -or $info -notmatch 'LibraryLinkage: static')) {
+                throw "Nonstatic build $name"
+            }
+        }
+        if (Test-Path -LiteralPath "$k/$built/lib/pkgconfig") {
+            foreach ($pc in Get-ChildItem -LiteralPath "$k/$built/lib/pkgconfig" -File -Filter '*.pc') {
+                $state.hashes["$built/lib/pkgconfig/$($pc.Name)"] = Get-Sha $pc.FullName
+            }
+        }
+    }
+    $ft = $state.packages.freetype
+    foreach ($header in 'ft2build.h','freetype/freetype.h') {
+        if (!$state.hashes.Contains("installed/$triplet/include/$header")) { throw "Missing $header" }
+    }
+    if ($ft.version -cne '2.15.0' -or ($ft.features -join ',') -cne 'brotli,bzip2,png,zlib') { throw 'FreeType profile' }
+    foreach ($lib in $NativeLibs) {
+        if (!$state.hashes.Contains("installed/$triplet/lib/$lib.lib")) { throw "No verified $lib.lib" }
+    }
+    $state
+}
+
+$NativeLibs = 'freetype','libzs','libpng16','bz2','brotlidec','brotlienc','brotlicommon'
+function Get-NativeProfile {
+    $pf = [Environment]::GetFolderPath('ProgramFilesX86')
+    $msvc = @(Get-Item "$pf/Microsoft Visual Studio/*/*/VC/Tools/MSVC/14.52.37025" |
+        Where-Object { Test-Path -LiteralPath "$($_.FullName)/bin/Hostx64/x64/cl.exe" })
+    if ($msvc.Count -ne 1) { throw 'Need one VS Build Tools 14.52.37025 installation' }
+    $vc = $msvc[0].FullName
+    $sdk = "$pf\Windows Kits\10"
+    $ver = '10.0.26100.0'
+    $bin = "$vc\bin\Hostx64\x64"
+    $result = [ordered]@{
+        tools=$vc; bin=$bin; sdk=$sdk; version=$ver
+        compiler=[Diagnostics.FileVersionInfo]::GetVersionInfo("$bin\cl.exe").FileVersion
+        linker=[Diagnostics.FileVersionInfo]::GetVersionInfo("$bin\link.exe").FileVersion
+        hashes=[ordered]@{}; vcpkg=Get-VcpkgProfile
+    }
+    foreach ($file in 'cl.exe','c1xx.dll','c2.dll','lib.exe','link.exe') {
+        $result.hashes[$file] = Get-Sha "$bin/$file"
+    }
+    foreach ($file in 'include/vector','lib/x64/libcmt.lib','lib/x64/libcpmt.lib','lib/x64/libvcruntime.lib') {
+        $result.hashes[$file] = Get-Sha "$vc/$file"
+    }
+    foreach ($file in 'Include/um/Windows.h','Include/um/d3d11.h','Include/shared/dxgi.h','Lib/um/x64/d3d11.lib',
+        'Lib/um/x64/dxgi.lib','Lib/um/x64/kernel32.lib','Lib/ucrt/x64/libucrt.lib') {
+        $result.hashes[$file] = Get-Sha "$sdk/$($file.Split('/')[0])/$ver/$($file.Split('/',2)[1])"
+    }
+    $result
+}
+
+function Get-BuildEnvironment($rust,$native,[string]$buildTarget) {
+    $reject = '^(RUSTFLAGS|RUSTC.*|RUSTDOC.*|RUSTFMT|ARFLAGS.*|CRATE_CC_NO_DEFAULTS|RUST_TEST_THREADS|CARGO_(ENCODED_RUST.*|TARGET.*|BUILD_.*|PROFILE_.*)|' +
+        'CC|CXX|AR|CL|_CL_|LINK|_LINK_|LIB|LIBPATH|INCLUDE|CFLAGS|CXXFLAGS|[A-Z_]*VCPKG.*|(?:CC|CXX|AR|CFLAGS|CXXFLAGS)_.*|HOST_.*|TARGET_.*)$'
+    foreach ($var in [Environment]::GetEnvironmentVariables().Keys) {
+        if ($var -match $reject -and $var -ne 'VCPKG_ROOT') { throw "Remove build override $var in this shell" }
+    }
+    $vc = $native.tools
+    $sdk = $native.sdk
+    $ver = $native.version
+    $bin = $native.bin
+    @{
+        RUSTUP_AUTO_INSTALL='0'; RUSTUP_TOOLCHAIN=$rust.toolchain; RUSTC="$($rust.bin)\rustc.exe"
+        PATH="$($rust.bin);$bin;$sdk\bin\$ver\x64;$env:PATH"
+        INCLUDE="$vc\include;$sdk\Include\$ver\ucrt;$sdk\Include\$ver\shared;$sdk\Include\$ver\um;$sdk\Include\$ver\winrt"
+        LIB="$vc\lib\x64;$sdk\Lib\$ver\ucrt\x64;$sdk\Lib\$ver\um\x64"
+        CC_x86_64_pc_windows_msvc="$bin\cl.exe"; CXX_x86_64_pc_windows_msvc="$bin\cl.exe"
+        AR_x86_64_pc_windows_msvc="$bin\lib.exe"; CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$bin\link.exe"
+        VCPKGRS_TRIPLET='x64-windows-static'; CARGO_NET_OFFLINE='true'; CARGO_TARGET_DIR=$buildTarget
+        CARGO_BUILD_BUILD_DIR=$buildTarget; CARGO_TERM_COLOR='never'; CARGO_BUILD_TARGET=$Target
+    }
+}
