@@ -6,13 +6,13 @@ chain only after parity is demonstrated.
 Win32 integration remains in scope. The [Phase 0 baseline](phase0-baseline.md)
 records the starting revision, observed limitations and source references.
 
-**Local-only development remains in effect.** Hosted CI acceptance is
-**DEFERRED**. The owner reports the GitHub Actions allowance is exhausted
-until January 1, 2027. Keep this rule in each handoff until the owner
-explicitly reauthorizes hosted work, even after that date. Use the local
-Windows machine. No pushes, PR creation or updates, GitHub-hosted or
-self-hosted Actions runs, reruns, replacement cloud CI, releases or compute purchases. Preserve
-all required checks without bypass or weakening.
+**Development and acceptance stay on the local Windows machine.**
+After [Phase 2C](phase2c-github-sync-preflight.md), the owner authorized
+normal development-branch pushes within the reviewed scope of each handoff.
+Preserve all checks. Hosted CI stays **DEFERRED**. Neither the earlier
+January 1, 2027 allowance date nor a plan change authorizes PRs, integration
+into main, hosted or self-hosted jobs, reruns, alternative runners, releases
+or compute purchases. These decisions remain separate.
 
 ## 0. Establish the baseline
 
@@ -156,7 +156,19 @@ Windows checkout before claiming reproducibility. Only an explicitly authorized
 successful hosted run with the reviewed SHA and a run link can qualify hosted
 Core. Keep Desktop separate on a reserved interactive machine and bind any
 artifact decision to the tested bytes. Publication remains unqualified.
-Carry the local-only rule into every handoff.
+Carry the local verification requirement into every handoff.
+
+**[Phase 2C](phase2c-github-sync-preflight.md) synchronized the branch and completed activation planning.**
+The seven Phase 2B files were checkpointed on
+[`ci/f1text-core-draft`](https://github.com/omuratlihan/F1tExt-rust/tree/ci/f1text-core-draft) at
+`2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4`. Earlier IDs in this roadmap
+describe the original local history. The email correction preserved each
+tree. The corresponding Phase 2A parent is now
+`4e3d85a4d8215e2cafcef24a41f8291a1f164686`. The remote integration SHA
+matched the local checkpoint after one authorized push. The default branch
+stayed at `199da0e311e98fe193295783f24b15e0193e6207`. The draft stays inert.
+Default-branch integration and a single hosted qualification require separate
+owner approvals.
 
 The next separately commissioned **local** work can begin at Phase 3.
 It need not wait for hosted authorization. Keep the ImGui frontend in place
