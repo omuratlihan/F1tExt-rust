@@ -2,6 +2,8 @@
 
 mod automation;
 mod automation_fixture;
+#[path = "private_room/fixture.rs"]
+mod bot_fixture;
 mod builds;
 mod capture;
 mod champ_select;
@@ -408,7 +410,7 @@ fn run_window(
     let mut counter_test =
         matches!(mode, WindowMode::CounterTest).then(counter::fixture::Fixture::default);
     let bot_test = matches!(mode, WindowMode::BotTest);
-    let mut bot_fixture = bot_test.then(private_room::fixture::Fixture::default);
+    let mut bot_fixture = bot_test.then(bot_fixture::Fixture::default);
     let capture_fixture = match mode {
         WindowMode::CaptureTest(case) => Some(case),
         _ => None,

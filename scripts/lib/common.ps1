@@ -232,7 +232,8 @@ function Get-Source {
     $paths = [string[]]((Read-Tool $git @('ls-files','-z','--cached','--others',
         '--','.cargo','.gitignore','Cargo.toml','Cargo.lock','build.rs','rust-toolchain.toml','LICENSE',
         'rust-toolchain','rustfmt.toml','.rustfmt.toml','clippy.toml','.clippy.toml',
-        'src','native','scripts','.github/workflows','tools/ci','tests','benches','examples','assets')).Split([char]0,[StringSplitOptions]::RemoveEmptyEntries))
+        'src','native','scripts','.github/workflows','tools/ci','tests','benches','examples','assets',
+        'prototype',':(exclude)prototype/target/**')).Split([char]0,[StringSplitOptions]::RemoveEmptyEntries))
     [array]::Sort($paths,[StringComparer]::Ordinal)
     $hashes = [ordered]@{}
     foreach ($name in $paths) {
@@ -254,7 +255,7 @@ function Get-Source {
 function Assert-DeliveryText {
     $names = (Read-Tool git.exe @('ls-files','-z','--others','--exclude-standard')).Split([char]0,[StringSplitOptions]::RemoveEmptyEntries)
     foreach ($name in $names) {
-        if ($name -cne '.github/workflows/windows-core.yml' -and $name -notmatch '\.(ps1|cs|md|toml|rs|txt|json)$') { throw "Unreviewed new file $name" }
+        if ($name -cnotin '.github/workflows/windows-core.yml','prototype/Cargo.lock' -and $name -notmatch '\.(ps1|cs|md|toml|rs|txt|json)$') { throw "Unreviewed new file $name" }
         $text = $Utf8.GetString([IO.File]::ReadAllBytes("$Repo/$name"))
         if ($text -match '(?m)[ \t]+\r?$|^(?:<<<<<<<|>>>>>>>|=======)(?:\s|$)|\x00|\r(?!\n)' -or
             $text -notmatch '\n\z' -or $text[0] -eq [char]0xfeff) { throw "Encoding, conflict or whitespace $name" }

@@ -1,8 +1,14 @@
 //! --bot-test renders only the private-room controls. The transport below
 //! owns synthetic state and has no client or network fallback.
-use super::{ADD_BOT, BOTS, Bots, LOBBY, Method, PHASE, Result, Value, json};
-use crate::{stats::Job, ui::BotSelection};
+use crate::{
+    lcu::Result,
+    private_room::{ADD_BOT, BOTS, Bots, LOBBY, PHASE},
+    stats::Job,
+    ui::BotSelection,
+};
 use imgui::{Condition, Ui, WindowFlags};
+use reqwest::Method;
+use serde_json::{Value, json};
 
 #[derive(Default)]
 pub struct Fixture {

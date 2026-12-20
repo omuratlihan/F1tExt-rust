@@ -5,12 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub mod fixture;
-
-const LOBBY: &str = "/lol-lobby/v2/lobby";
-const PHASE: &str = "/lol-gameflow/v1/gameflow-phase";
-const BOTS: &str = "/lol-lobby/v2/lobby/custom/available-bots";
-const ADD_BOT: &str = "/lol-lobby/v1/lobby/custom/bots";
+pub(crate) const LOBBY: &str = "/lol-lobby/v2/lobby";
+pub(crate) const PHASE: &str = "/lol-gameflow/v1/gameflow-phase";
+pub(crate) const BOTS: &str = "/lol-lobby/v2/lobby/custom/available-bots";
+pub(crate) const ADD_BOT: &str = "/lol-lobby/v1/lobby/custom/bots";
 // Wire tokens already used by the UI or the private-room smoke command.
 const BOT_DIFFICULTIES: [&str; 10] = [
     "NONE",

@@ -201,22 +201,26 @@ font resources and clipboard adapters with the frontend. Isolate the
 a stale result, reconnect and shutdown without a window or ImGui types.
 The existing frontend must still run the same flows through that core.
 
-## 4. Prove one complete egui/eframe screen
+## 4. Prove a Stats slice with standard egui widgets
 
-Add a separately selectable frontend while retaining the ImGui reference.
-Start with the read-only Stats flow. Submit `Job::History`, display the list,
-select a match with `Job::Detail` and render participants and ranks. Reuse the
-existing detail cache test and shared fixtures.
+[Phase 4A](phase4a-egui-prototype.md) adds a separate opt-in eframe package
+for match history, selection and participants. Keep ImGui as the working
+application. Reuse the same service, serial worker, receipt checks and
+borrowed snapshot. Keep the launch command, qualification boundaries and
+relative migration inventory with the prototype report.
 
-**Accept the screen** when both frontends produce equivalent history and detail results
-on the same fixtures. Verify loading, empty, error, retry and session switch
-states, including a late reply from the previous account.
+Use ordinary panels, buttons, tables and scroll areas on subsequent screens.
+Introduce a Phase 3C extraction only when a specific shared behavior cannot
+be reused safely. A general service rewrite is not a prerequisite.
 
 ## 5. Migrate the remaining features in increments
 
-Maintain a parity checklist for each slice. Move Launch and Settings, Profile
-and Info, builds and runes, Misc and performance restore, then lobby, draft,
-Counter, Honor and report review. Finish the remaining Stats actions. Verify
+Maintain a parity checklist for each slice. Start with read-only ranked
+Stats and an independent read-only Info lookup. Agree on admission and
+session ownership before combining screens. Follow with Launch and Settings,
+Profile and Info actions, builds and runes, Misc and performance restore,
+then lobby, draft, Counter, Honor and report review. Finish the remaining
+Stats actions. Keep the legacy native build until feature parity. Verify
 the selected process, account, generation and game before applying actions.
 Preserve explicit confirmations, settings compatibility and recovery paths.
 
