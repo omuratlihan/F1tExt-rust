@@ -1,3 +1,4 @@
+pub mod presentation;
 pub mod worker;
 
 use crate::lcu::{Lcu, Result};
@@ -397,12 +398,16 @@ fn matches(v: &Value, names: &HashMap<u64, String>) -> Result<Vec<Match>> {
     let games = v["games"]["games"]
         .as_array()
         .ok_or("Invalid match history")?;
-    Ok(games
+    let mut seen = HashSet::new();
+    let rows: Vec<_> = games
         .iter()
         .take(20)
         .filter_map(|v| {
             let id = v["gameId"].as_u64()?;
             let p = list(&v["participants"]).first()?;
+            if id == 0 || !p.is_object() || !seen.insert(id) {
+                return None;
+            }
             let s = &p["stats"];
             let duration_seconds = number(&v["gameDuration"]);
             let date = v["gameCreation"]
@@ -430,7 +435,11 @@ fn matches(v: &Value, names: &HashMap<u64, String>) -> Result<Vec<Match>> {
                 assists: number(&s["assists"]),
             })
         })
-        .collect())
+        .collect();
+    if rows.is_empty() && !games.is_empty() {
+        return Err("Invalid match history".into());
+    }
+    Ok(rows)
 }
 fn champion(value: &Value, names: &HashMap<u64, String>) -> String {
     let id = number(value);
@@ -614,13 +623,37 @@ impl Service {
     }
     pub fn identify(&mut self, lcu: &mut Lcu) -> Result<()> {
         let g = self.model.generation;
-        self.model.player = person(&lcu.get(g, "/lol-summoner/v1/current-summoner")?);
+        let player = person(&lcu.get(g, "/lol-summoner/v1/current-summoner")?);
+        if self.model.player.puuid != player.puuid {
+            self.clear_history();
+            self.detail_ranks.clear();
+        }
+        self.model.player = player;
         Ok(())
+    }
+    fn clear_history(&mut self) {
+        self.model.matches.clear();
+        self.model.shared = None;
+        self.model.detail = None;
+        self.cache.clear();
     }
     fn details(&mut self, lcu: &mut Lcu, id: u64, include_ranks: bool) -> Result<&[Participant]> {
         let g = self.model.generation;
         if !self.cache.contains_key(&id) {
             let payload = lcu.get(g, &format!("/lol-match-history/v1/games/{id}"))?;
+            // Some responses omit gameId. An explicit contradiction must never
+            // be cached under the requested game, including via Shared.
+            if let Some(game) = payload.get("gameId")
+                && game.as_u64().or_else(|| game.as_str()?.parse().ok()) != Some(id)
+            {
+                return Err("Match details do not match the requested game".into());
+            }
+            if list(&payload["participants"])
+                .iter()
+                .any(|p| !p.is_object())
+            {
+                return Err("Invalid match participants".into());
+            }
             let mut rows = participants(&payload, &self.names)?;
             rows.sort_by_key(|p| p.team);
             self.cache.insert(
@@ -885,10 +918,7 @@ impl Service {
                 self.model.game.notice = "Bot added".into();
             }
             Job::History => {
-                self.model.matches.clear();
-                self.model.shared = None;
-                self.model.detail = None;
-                self.cache.clear();
+                self.clear_history();
                 self.load_champions(lcu);
                 self.model.matches = matches(&lcu.get(g, HISTORY)?, &self.names)?;
             }

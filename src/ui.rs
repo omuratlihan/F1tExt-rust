@@ -1494,6 +1494,7 @@ pub struct View {
     pub postgame_status: String,
     pub session: u64,
     pub patch: crate::patch::State,
+    pub history: stats::presentation::State,
     pub display_patch: String,
     pub counter_request: Option<crate::counter::Request>,
     pub counter_pending: Option<crate::counter::Request>,
@@ -3004,24 +3005,31 @@ impl View {
         }
         ui.columns(1, "##account_end", false);
         section(ui, "Match history");
-        if ui.button("Load last 20 matches") {
-            job = Some(Job::History);
+        let history = self.history.snapshot(m);
+        {
+            let _waiting =
+                ui.begin_disabled(history.history == stats::presentation::Status::NoContext);
+            if ui.button("Load last 20 matches") {
+                job = Some(Job::History);
+            }
         }
         help(
             ui,
             "Loads the latest 20 matches. Click a row to see the players and results.",
         );
-        if !m.matches.is_empty() {
+        if !history.matches.is_empty() || history.history == stats::presentation::Status::Empty {
             ui.same_line();
-            let wins = m.matches.iter().filter(|m| m.won).count();
+            let wins = history.matches.iter().filter(|m| m.won).count();
             ui.text_disabled(format!(
                 "{} games, {wins}W {}L",
-                m.matches.len(),
-                m.matches.len() - wins
+                history.matches.len(),
+                history.matches.len() - wins
             ));
+        }
+        if !history.matches.is_empty() {
             let width = ui.content_region_avail()[0];
             let table_height = ui.text_line_height_with_spacing() * 9.;
-            let summary = stats::summary(&m.matches);
+            let summary = stats::summary(history.matches);
             let kda = |r: &stats::Summary| {
                 format!(
                     "{:.1} / {:.1} / {:.1}",
@@ -3046,7 +3054,7 @@ impl View {
                     *column = column.max(ui.calc_text_size(value)[0]);
                 }
             }
-            for row in &m.matches {
+            for row in history.matches {
                 let score = format!("{}/{}/{}", row.kills, row.deaths, row.assists);
                 for (column, value) in history_widths[1..].iter_mut().zip([
                     row.champion.as_str(),
@@ -3085,15 +3093,12 @@ impl View {
                 }
                 ui.table_setup_scroll_freeze(0, 1);
                 ui.table_headers_row();
-                for (i, row) in m.matches.iter().enumerate() {
+                for (i, row) in history.matches.iter().enumerate() {
                     ui.table_next_row();
                     ui.table_next_column();
-                    let _id = ui.push_id_usize(i);
+                    let _id = ui.push_id(row.id.to_string());
                     let number_position = ui.cursor_pos();
-                    let selected = m
-                        .detail
-                        .as_ref()
-                        .is_some_and(|(match_row, _)| match_row.id == row.id);
+                    let selected = history.selected == Some(row.id) && history.game.is_some();
                     if ui
                         .selectable_config("##matchRow")
                         .selected(selected)
@@ -3153,12 +3158,7 @@ impl View {
                 },
             );
         }
-        if let Some((game, rows)) = &m.detail {
-            let index = m
-                .matches
-                .iter()
-                .position(|row| row.id == game.id)
-                .map_or(0, |i| i + 1);
+        if let Some((index, game, rows)) = history.game {
             section(
                 ui,
                 &format!("Match #{index} - {} on {}", game.queue, game.champion),
@@ -3421,7 +3421,7 @@ impl View {
                     {
                         ui.text_wrapped(format!("Matches with {name}"));
                         let wins = rows.iter().filter(|(_, m, _)| m.won).count();
-                        let total = m.matches.len();
+                        let total = history.matches.len();
                         let summary = if total == 0 {
                             "Load the match history first".to_owned()
                         } else if rows.is_empty() && *failed == 0 {

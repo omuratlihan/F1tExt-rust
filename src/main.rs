@@ -317,6 +317,7 @@ fn fixture() -> Model {
         connected: true,
         player: stats::Person {
             name: "Example#TEST".into(),
+            puuid: "example".into(),
             ..Default::default()
         },
         matches,
@@ -381,6 +382,7 @@ enum WindowMode {
     Smoke,
     PreferencesTest,
     StatsTest,
+    HistoryTest,
     PatchTest,
     CounterTest,
     BotTest,
@@ -400,7 +402,8 @@ fn run_window(
     let launched = Instant::now();
     let smoke = matches!(mode, WindowMode::Smoke);
     let offline = matches!(mode, WindowMode::PreferencesTest);
-    let stats_test = matches!(mode, WindowMode::StatsTest);
+    let history_test = matches!(mode, WindowMode::HistoryTest);
+    let stats_test = history_test || matches!(mode, WindowMode::StatsTest);
     let patch_test = matches!(mode, WindowMode::PatchTest);
     let mut counter_test =
         matches!(mode, WindowMode::CounterTest).then(counter::fixture::Fixture::default);
@@ -518,7 +521,7 @@ fn run_window(
     let (worker, patch_rx, stats_release) = if client_worker {
         (Some(inbox.start(emit)), None, None)
     } else if stats_test {
-        let (worker, release) = worker::fixture::start(inbox, emit);
+        let (worker, release) = worker::fixture::start(inbox, history_test, emit);
         (Some(worker), None, Some(release))
     } else {
         (None, Some(inbox.into_patch_receiver()), None)
@@ -739,7 +742,7 @@ fn run_window(
             Event::UserEvent(update) => {
                 let (mut next, status) = match update {
                     Update::Stats(event) => {
-                        if !event.accept(&model, &mut loading) {
+                        if !event.project(&model, &mut view.history, &mut loading) {
                             if stats_test {
                                 stale_stats += 1;
                                 println!("Stats ignored stale response");
@@ -754,7 +757,13 @@ fn run_window(
                                 }
                                 (next, status)
                             }
-                            StatsEvent::Completed(_, next, status) => (next, status),
+                            StatsEvent::Completed(_, next, status)
+                            | StatsEvent::MatchRead(_, next, status) => (next, status),
+                            StatsEvent::Stopped => {
+                                error = "Stats worker unavailable".into();
+                                window.request_redraw();
+                                return;
+                            }
                             StatsEvent::Draft(_, mut draft) => {
                                 if draft.phase != "Lobby" {
                                     model.game.bots = Default::default();
@@ -981,7 +990,12 @@ fn run_window(
                 };
                 model = next;
                 error = status;
-                if smoke && model.connected && error.is_empty() {
+                if smoke
+                    && model.connected
+                    && !model.player.puuid.is_empty()
+                    && loading.is_none()
+                    && error.is_empty()
+                {
                     let job = smoke_jobs.pop_front().or_else(|| {
                         if model.shared.is_none() {
                             model.people.first().cloned().map(Job::Shared)
@@ -990,9 +1004,16 @@ fn run_window(
                         }
                     });
                     if let Some(job) = job {
-                        loading = Some(job.label());
-                        let _ = requests.try_submit(model.generation, job);
-                    } else if smoke_idle_until.is_none() && loading.is_none() {
+                        let label = job.label();
+                        match requests.submit(&model, &mut view.history, job) {
+                            Ok(()) => loading = Some(label),
+                            Err(message) => {
+                                eprintln!("{message}");
+                                target.exit();
+                                return;
+                            }
+                        }
+                    } else if smoke_idle_until.is_none() {
                         println!(
                             "Window smoke: {} matches, {} players, shared search ready={}",
                             model.matches.len(),
@@ -1097,14 +1118,22 @@ fn run_window(
                         .position([0., 0.], imgui::Condition::Always)
                         .size(ui.io().display_size, imgui::Condition::Always)
                         .build(|| {
-                            ui.text(format!(
-                                "{} | Refresh ranked, then press Enter",
-                                model.player.name
-                            ));
+                            let action = if history_test {
+                                "Load history or select a row"
+                            } else {
+                                "Refresh ranked"
+                            };
+                            ui.text(format!("{} | {action}, then press Enter", model.player.name));
                             view.stats_page(ui, &model, loading, &error)
                         })
                         .flatten()
-                        .filter(|job| matches!(job, Job::Rank) && model.ranks.is_empty());
+                        .filter(|job| {
+                            if history_test {
+                                matches!(job, Job::History | Job::Detail(_))
+                            } else {
+                                matches!(job, Job::Rank) && model.ranks.is_empty()
+                            }
+                        });
                 } else {
                     let help = counter_status.as_deref().or(patch_test.then_some(
                         "The first patch request fails. Press Enter during the retry to deliver a fixture response."
@@ -1120,21 +1149,30 @@ fn run_window(
                 }
                 if let Some(job) = submitted {
                     let background = matches!(&job, Job::CounterPickable(..));
+                    let match_read = matches!(&job, Job::History | Job::Detail(_));
                     let bot_job =
                         matches!(&job, Job::AddBot(_) | Job::LoadBots | Job::CreateRoom(_));
                     let label = job.label();
-                    if requests.try_submit(model.generation, job) {
+                    if let Err(message) = requests.submit(&model, &mut view.history, job) {
+                        if bot_job {
+                            view.bot_selection.foreground = true;
+                            error = "Bot request not queued. Check the connection and retry.".into();
+                            window.request_redraw();
+                        } else if match_read {
+                            error = message.into();
+                            window.request_redraw();
+                        }
+                    } else {
                         if !background {
+                            if match_read {
+                                error.clear();
+                            }
                             view.bot_selection.foreground = bot_job;
                             loading = Some(label);
                         } else {
                             view.counter_pickable_needed = false;
                             view.counter_pickable_pending = true;
                         }
-                        window.request_redraw();
-                    } else if bot_job {
-                        view.bot_selection.foreground = true;
-                        error = "Bot request not queued. Check the connection and retry.".into();
                         window.request_redraw();
                     }
                 }
@@ -1284,7 +1322,21 @@ fn run_window(
                     return;
                 }
                 frame_count += 1;
-                if stats_test {
+                if history_test {
+                    let snapshot = view.history.snapshot(&model);
+                    let ids: Vec<_> = snapshot.matches.iter().map(|m| m.id).collect();
+                    let shown = snapshot.game.map(|(i, m, _)| (i, m.id));
+                    println!(
+                        "History frame generation={} loading={} error={error:?} history={:?} ids={ids:?} detail={:?} selected={:?} shown={shown:?} stale={stale_stats}",
+                        model.generation, loading.is_some(), snapshot.history, snapshot.detail, snapshot.selected
+                    );
+                    passed.set(
+                        stale_stats == 2 && model.generation == 3 && model.player.puuid == "Current"
+                        && loading.is_none() && error.is_empty() && ids == [7, 42]
+                        && shown == Some((2, 42))
+                        && snapshot.game.is_some_and(|(_, _, p)| p[0].person.name == "Current")
+                    );
+                } else if stats_test {
                     println!(
                         "Stats frame generation={} loading={} error={error:?} player={} ranks={:?}",
                         model.generation, loading.is_some(), model.player.name, model.ranks
@@ -1373,10 +1425,7 @@ fn run_window(
                     && loading.is_none()
                     && Instant::now() >= pending.due
                 {
-                    if requests.try_submit(
-                        pending.generation,
-                        Job::Reports(reports::Action::Load(pending.game_id)),
-                    ) {
+                    if requests.try_load_report(pending.generation, pending.game_id) {
                         pending.in_flight = true;
                         pending.attempts += 1;
                     } else {
@@ -1486,9 +1535,9 @@ fn stats_test_backend(args: &[String]) -> Option<Result<bool, &'static str>> {
         return None;
     }
     Some(match args {
-        [arg] if arg == "--stats-test" => Ok(false),
-        [arg] if arg == "--stats-test-opengl" => Ok(true),
-        _ => Err("Run --stats-test or --stats-test-opengl alone"),
+        [arg] if arg == "--stats-test" || arg == "--stats-test-history" => Ok(false),
+        [arg] if arg == "--stats-test-opengl" || arg == "--stats-test-history-opengl" => Ok(true),
+        _ => Err("Run one Stats fixture switch alone"),
     })
 }
 
@@ -1503,11 +1552,21 @@ fn stats_fixture_rejects_malformed_or_combined_modes_before_live_dispatch() {
         stats_test_backend(&["--stats-test-opengl".into()]),
         Some(Ok(true))
     );
+    assert_eq!(
+        stats_test_backend(&["--stats-test-history".into()]),
+        Some(Ok(false))
+    );
+    assert_eq!(
+        stats_test_backend(&["--stats-test-history-opengl".into()]),
+        Some(Ok(true))
+    );
     for args in [
         vec!["--stats-test=bad".into()],
         vec!["--stats-test-openGl".into()],
         vec!["--probe".into(), "--stats-test".into()],
         vec!["--stats-test-opengl".into(), "--smoke".into()],
+        vec!["--probe".into(), "--stats-test-history".into()],
+        vec!["--stats-test-history-opengl=bad".into()],
     ] {
         assert!(matches!(stats_test_backend(&args), Some(Err(_))));
     }
@@ -1536,7 +1595,14 @@ fn main() {
     }
     let result = if let Some(backend) = stats_test_backend(&args) {
         match backend {
-            Ok(gl) => run_window(WindowMode::StatsTest, false, None, false, false, gl, false),
+            Ok(gl) => {
+                let mode = if args[0].starts_with("--stats-test-history") {
+                    WindowMode::HistoryTest
+                } else {
+                    WindowMode::StatsTest
+                };
+                run_window(mode, false, None, false, false, gl, false)
+            }
             Err(message) => Err(message.into()),
         }
     } else if args.iter().any(|arg| arg == "--counter-test") {

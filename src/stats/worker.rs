@@ -1,5 +1,8 @@
 //! Serial Stats dispatch. Only the worker owns the client, mutable service and caches.
-use super::{Job, Model, Service};
+use super::{
+    Job, Model, Service,
+    presentation::{Request, State},
+};
 use crate::{champ_select, controls, game, lcu, patch, reports};
 use std::{
     sync::{
@@ -16,6 +19,8 @@ pub mod fixture;
 pub enum Event {
     Session(Model, String),
     Completed(u64, Model, String),
+    MatchRead(Arc<Request>, Model, String),
+    Stopped,
     Draft(u64, champ_select::Panel),
     Lobby(u64, game::Panel),
     MiscData {
@@ -34,10 +39,56 @@ pub enum Event {
 }
 
 impl Event {
+    pub fn project(
+        &self,
+        current: &Model,
+        state: &mut State,
+        loading: &mut Option<&'static str>,
+    ) -> bool {
+        match self {
+            Self::MatchRead(request, next, error) => {
+                if !state.finish(request, current, next, error) {
+                    return false;
+                }
+                *loading = None;
+                true
+            }
+            Self::Stopped => {
+                if !state.lost_worker() {
+                    return false;
+                }
+                *loading = None;
+                true
+            }
+            Self::Session(next, _) if next.generation >= current.generation => {
+                if next.generation != current.generation
+                    || next.connected != current.connected
+                    || next.player.puuid != current.player.puuid
+                {
+                    if state.pending() {
+                        *loading = None;
+                    }
+                    *state = State::default();
+                } else if state.pending() {
+                    return false;
+                }
+                true
+            }
+            Self::Completed(_, next, _)
+                if state.pending()
+                    || (next.connected && next.player.puuid != current.player.puuid) =>
+            {
+                false
+            }
+            _ => self.accept(current, loading),
+        }
+    }
+
     // A post-job refresh may already have reset the snapshot. Its generation
     // cannot tell us which foreground request this completion belongs to.
-    pub fn accept(&self, current: &Model, loading: &mut Option<&'static str>) -> bool {
+    fn accept(&self, current: &Model, loading: &mut Option<&'static str>) -> bool {
         match self {
+            Self::MatchRead(..) | Self::Stopped => false,
             Self::Session(next, _) => next.generation >= current.generation,
             Self::Completed(owner, next, _) => {
                 if *owner != current.generation || next.generation < current.generation {
@@ -56,6 +107,11 @@ impl Event {
     }
 }
 
+enum Work {
+    Job(u64, Job),
+    MatchRead(Arc<Request>),
+}
+
 #[derive(Default)]
 struct Visible {
     game: AtomicBool,
@@ -63,14 +119,43 @@ struct Visible {
 }
 
 pub struct Requests {
-    jobs: mpsc::SyncSender<(u64, Job)>,
+    jobs: mpsc::SyncSender<Work>,
+    closing: Arc<AtomicBool>,
     pub patch: mpsc::SyncSender<patch::Query>,
     visible: Arc<Visible>,
 }
 
 impl Requests {
-    pub fn try_submit(&self, generation: u64, job: Job) -> bool {
-        self.jobs.try_send((generation, job)).is_ok()
+    fn try_submit(&self, generation: u64, job: Job) -> bool {
+        self.jobs.try_send(Work::Job(generation, job)).is_ok()
+    }
+
+    pub fn try_load_report(&self, generation: u64, game: u64) -> bool {
+        self.try_submit(generation, Job::Reports(reports::Action::Load(game)))
+    }
+
+    pub fn submit(&self, model: &Model, state: &mut State, job: Job) -> Result<(), &'static str> {
+        let game = match job {
+            Job::History => None,
+            Job::Detail(id) => Some(id),
+            _ => {
+                return self
+                    .try_submit(model.generation, job)
+                    .then_some(())
+                    .ok_or("Request not queued");
+            }
+        };
+        state.submit(model, game, |request| {
+            if self.closing.load(Ordering::Relaxed) {
+                return Err("Application closing");
+            }
+            self.jobs
+                .try_send(Work::MatchRead(request))
+                .map_err(|e| match e {
+                    mpsc::TrySendError::Full(_) => "Match request not queued. Please retry.",
+                    mpsc::TrySendError::Disconnected(_) => "Stats worker unavailable",
+                })
+        })
     }
 
     pub fn visible(&self, game: bool, misc: bool) {
@@ -80,7 +165,7 @@ impl Requests {
 }
 
 pub struct Inbox {
-    jobs: mpsc::Receiver<(u64, Job)>,
+    jobs: mpsc::Receiver<Work>,
     patch: mpsc::Receiver<patch::Query>,
     visible: Arc<Visible>,
     closing: Arc<AtomicBool>,
@@ -93,6 +178,7 @@ pub fn channel(closing: Arc<AtomicBool>) -> (Requests, Inbox) {
     (
         Requests {
             jobs,
+            closing: closing.clone(),
             patch,
             visible: visible.clone(),
         },
@@ -105,6 +191,19 @@ pub fn channel(closing: Arc<AtomicBool>) -> (Requests, Inbox) {
     )
 }
 
+// Signal an unexpected worker exit (including unwinding) without polling.
+struct Sink<F: FnMut(Event) -> bool>(F);
+
+impl<F: FnMut(Event) -> bool> Drop for Sink<F> {
+    fn drop(&mut self) {
+        (self.0)(Event::Stopped);
+    }
+}
+
+fn needs_identity(model: &Model) -> bool {
+    model.player.name.is_empty() || model.player.puuid.is_empty()
+}
+
 impl Inbox {
     // Patch-only fixtures must leave the ordinary job channel disconnected.
     pub fn into_patch_receiver(self) -> mpsc::Receiver<patch::Query> {
@@ -113,7 +212,12 @@ impl Inbox {
 
     pub fn start(self, emit: impl FnMut(Event) -> bool + Send + 'static) -> thread::JoinHandle<()> {
         thread::spawn(move || {
-            self.run(&mut lcu::Lcu::new(lcu::lockfile()), lcu::Lcu::refresh, emit);
+            let mut sink = Sink(emit);
+            self.run(
+                &mut lcu::Lcu::new(lcu::lockfile()),
+                lcu::Lcu::refresh,
+                |e| (sink.0)(e),
+            );
         })
     }
 
@@ -150,7 +254,7 @@ impl Inbox {
                     break;
                 }
             }
-            if connected && Instant::now() >= next_identity && stats.model.player.name.is_empty() {
+            if connected && Instant::now() >= next_identity && needs_identity(&stats.model) {
                 message = stats.identify(lcu).err().unwrap_or_default();
                 if refresh(lcu).ok() != Some(true) || lcu.generation != stats.model.generation {
                     continue;
@@ -174,8 +278,15 @@ impl Inbox {
                 _ if closing.load(Ordering::Relaxed) => break,
                 // The session reset already releases the old loading state. Never
                 // label a stale queued job's completion with the new model.
-                Ok((generation, _)) if generation != stats.model.generation => continue,
-                Ok((generation, job)) => {
+                Ok(work) => {
+                    let generation = stats.model.generation;
+                    let (job, read) = match work {
+                        Work::Job(g, job) if generation == g => (job, None),
+                        Work::MatchRead(request) if request.current(&stats.model) => {
+                            (request.job(), Some(request))
+                        }
+                        _ => continue,
+                    };
                     let report_load = match &job {
                         Job::Reports(reports::Action::Load(game_id)) => Some(*game_id),
                         _ => None,
@@ -209,7 +320,9 @@ impl Inbox {
                         stats.reset(lcu.generation, false);
                         seen = None;
                     }
-                    let completed = if let Some(game_id) = report_load {
+                    let completed = if let Some(request) = read {
+                        Event::MatchRead(request, stats.model.clone(), error)
+                    } else if let Some(game_id) = report_load {
                         Event::ReportData {
                             generation,
                             game_id,
