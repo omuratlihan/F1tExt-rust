@@ -6,10 +6,12 @@ chain only after parity is demonstrated.
 Win32 integration remains in scope. The [Phase 0 baseline](phase0-baseline.md)
 records the starting revision, observed limitations and source references.
 
-**[Phase 2E.A](phase2ea-integration.md) brings the existing Windows work to
-owner review.** Local verification remains required. The single hosted Core
-pass applies only to the recorded source commit. A merge, another hosted
-run and any release each require separate owner authorization.
+**[Phase 2E.A](phase2ea-integration.md) reached main in PR #2.**
+The merge at `e56c0d23829633e23895e1f68271a95ce1d37f29` and the
+[Phase 3B branch](phase3b-stats-history-presentation.md) have separate
+qualification records. The single hosted Core pass applies only to the
+recorded source commit. Further hosted runs, merges and releases require
+separate owner authorization.
 
 ## 0. Establish the baseline
 
@@ -186,10 +188,11 @@ The ImGui frontend now uses `stats::worker` for serial dispatch, session
 changes and result routing. Core and all 16 Desktop groups passed, along
 with offline Stats reconnect and recovery on DX11 and OpenGL.
 
-The next architectural task, Phase 3B, is to isolate the read-only history and detail presentation state, including
-selection, loading, empty results, errors and retry. Keep the existing ImGui
-screen and test session changes before adding a frontend. Other workers and
-the rest of the model remain separate work. Keep the blocking clients,
+**[Phase 3B](phase3b-stats-history-presentation.md) isolates match history and detail.**
+The existing ImGui screen reads a borrowed snapshot. The shared state tracks
+admission, loading, empty results, selection, failure and explicit retry.
+Match receipts belong to one player, generation and request. Other workers
+and the rest of the model remain separate work. Keep the blocking clients,
 channels and existing service modules. Leave widgets, window events, rendering,
 font resources and clipboard adapters with the frontend. Isolate the
 `winit::Window` dependency in capture exclusion from other platform operations.

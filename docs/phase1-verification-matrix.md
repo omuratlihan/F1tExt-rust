@@ -109,4 +109,8 @@ The longer reliability repeats below are for relevant changes.
 5. Record exact commands, tool versions, exit codes, timing and raw counters. Minimize and redact evidence. Keep private paths, secrets and account data out of exports. Bind the tested executable and every reviewed source to hashes, verify the manifest and test the same artifact used for release decisions. A digest establishes identity only.
 6. A later hosted decision requires explicit owner authorization and success for the exact reviewed revision under all applicable required checks. Preserve failed runs and separately report local and hosted status. A reproducible local build alone cannot satisfy a hosted gate.
 
-For the next read-only Stats slice, see [the shared core boundary](rust-migration-roadmap.md#3-separate-the-smallest-shared-core). Preserve the offline regression baseline and review test inventory changes explicitly.
+[Phase 3B](phase3b-stats-history-presentation.md) extends the offline Stats
+checks to history and selected detail. Preserve the original 165 names and
+the seven added cases. Compare empty and failed reads, same-game retry,
+reordered history and held results on both native renderers. The static
+layout alone cannot establish that a worker result reached the right player.
