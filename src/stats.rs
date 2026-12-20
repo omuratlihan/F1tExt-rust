@@ -1,3 +1,5 @@
+pub mod worker;
+
 use crate::lcu::{Lcu, Result};
 use crate::private_room::{Room, RoomMode};
 use chrono::{Local, TimeZone};
@@ -104,6 +106,9 @@ pub struct Summary {
     pub deaths: u64,
     pub assists: u64,
 }
+
+type SharedMatches = (String, Vec<(usize, Match, Participant)>, usize);
+
 #[derive(Clone, Default)]
 pub struct Model {
     pub(crate) inspected_id: u64,
@@ -111,34 +116,33 @@ pub struct Model {
     pub inspected_notice: &'static str,
     pub builds: crate::builds::Lists,
     pub controls: crate::controls::Panel,
-    pub bots: Vec<crate::private_room::Bot>,
     pub game: crate::game::Panel,
     pub draft: crate::champ_select::Panel,
     pub reports: crate::reports::Model,
     pub generation: u64,
+    pub binding: crate::lcu::Binding,
     pub connected: bool,
     pub player: Person,
-    pub patch: String,
     pub matches: Vec<Match>,
     pub people: Vec<Person>,
     pub ranks: Vec<String>,
     pub restrictions: Vec<String>,
     pub mastery: Vec<(String, u64, u64, u64)>,
     pub detail: Option<(Match, Vec<Participant>)>,
-    pub shared: Option<(String, Vec<(usize, Match, Participant)>, usize)>,
+    pub shared: Option<SharedMatches>,
     pub inspected: Option<(Person, Vec<String>)>,
 }
 
 pub enum Job {
     Reports(crate::reports::Action),
-    CounterPickable(Option<u64>),
+    CounterPickable(Option<u64>, u64, u64),
     InspectById(bool, String),
     Social(Social),
     Builds(crate::builds::Action),
     Control(crate::controls::Action),
     CreateRoom(RoomMode),
     LoadBots,
-    AddBot(u64, String, bool),
+    AddBot(crate::private_room::AddBot),
     Game(crate::game::Action),
     Draft(crate::champ_select::Action),
     Scout,
@@ -162,7 +166,7 @@ impl Job {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Reports(_) => "Updating report review...",
-            Self::CounterPickable(_) => "Checking available champions...",
+            Self::CounterPickable(..) => "Checking available champions...",
             Self::InspectById(..) => "Looking up player...",
             Self::Social(_) => "Waiting for client...",
             Self::Builds(_) => "Updating build lists...",
@@ -241,11 +245,8 @@ fn rank_lines(response: &Value) -> Result<Vec<String>> {
                 ));
             }
             let (wins, losses) = (number(&v["wins"]), number(&v["losses"]));
-            if wins + losses > 0 {
-                line.push_str(&format!(
-                    "  {wins}W {losses}L  {}%",
-                    wins * 100 / (wins + losses)
-                ));
+            if let Some(games) = std::num::NonZeroU64::new(wins + losses) {
+                line.push_str(&format!("  {wins}W {losses}L  {}%", wins * 100 / games));
             }
             if v["isProvisional"].as_bool() == Some(true) {
                 line.push_str("  provisional");
@@ -614,9 +615,6 @@ impl Service {
     pub fn identify(&mut self, lcu: &mut Lcu) -> Result<()> {
         let g = self.model.generation;
         self.model.player = person(&lcu.get(g, "/lol-summoner/v1/current-summoner")?);
-        if let Ok(v) = lcu.get(g, "/lol-patch/v1/game-version") {
-            self.model.patch = string(&v).split('.').take(2).collect::<Vec<_>>().join(".");
-        }
         Ok(())
     }
     fn details(&mut self, lcu: &mut Lcu, id: u64, include_ranks: bool) -> Result<&[Participant]> {
@@ -703,9 +701,6 @@ impl Service {
             .clone()
             .or_else(|| crate::champ_select::owned_champions(lcu, self.model.generation).ok());
         let previous = &self.model.draft;
-        if previous.game == next.game && next.phase == "ChampSelect" {
-            next.pickable = previous.pickable.clone();
-        }
         if previous.game == next.game
             && previous.turn == next.turn
             && previous.timer_phase == next.timer_phase
@@ -749,8 +744,7 @@ impl Service {
                 }
                 result?;
             }
-            Job::CounterPickable(game) => {
-                self.refresh_draft(lcu);
+            Job::CounterPickable(game, ..) => {
                 if self.model.draft.phase != "ChampSelect" || self.model.draft.game != game {
                     return Err("Champion select changed".into());
                 }
@@ -829,6 +823,9 @@ impl Service {
             Job::Control(action) => crate::controls::run(lcu, g, &mut self.model.controls, action)?,
             Job::Game(action) => crate::game::run(lcu, g, &mut self.model.game, action)?,
             Job::Draft(action) => {
+                if matches!(action, crate::champ_select::Action::Dodge(_)) {
+                    self.model.game.bots = Default::default();
+                }
                 self.model.game.notice = crate::champ_select::run(
                     lcu,
                     g,
@@ -845,26 +842,46 @@ impl Service {
             Job::MultiSearch(site) => {
                 self.model.game.notice = crate::champ_select::multi_search(lcu, g, site)?;
             }
-            Job::CreateRoom(mode) => {
-                Room::create(lcu, g, mode, false)?;
+            Job::CreateRoom(_) | Job::LoadBots => {
+                self.model.game.notice.clear();
+                self.model.game.bots = Default::default();
+                let room = if let Job::CreateRoom(mode) = job {
+                    Some(Room::create(lcu, g, mode, false)?)
+                } else {
+                    None
+                };
                 self.load_champions(lcu);
-                self.model.bots =
-                    crate::private_room::bots(lcu, g, &self.names).unwrap_or_default();
-            }
-            Job::LoadBots => {
-                self.load_champions(lcu);
-                self.model.bots = crate::private_room::bots(lcu, g, &self.names)?;
-            }
-            Job::AddBot(id, level, red) => {
-                if !self
-                    .model
+                self.model
+                    .game
                     .bots
-                    .iter()
-                    .any(|bot| bot.id == id && bot.supports(&level))
-                {
-                    return Err("Select a supported bot and difficulty".into());
-                }
-                Room::current(lcu, g)?.bot(lcu, id, &level, red)?;
+                    .load(g, &self.names, room.as_ref(), &mut |method, path, body| {
+                        lcu.request(g, method, path, body)
+                    })
+                    .map_err(|error| {
+                        if room.is_some() {
+                            format!("Room created. Could not load bots. {error}")
+                        } else {
+                            format!("Load bots failed. {error}")
+                        }
+                    })?;
+            }
+            Job::AddBot(choice) => {
+                self.model.game.notice.clear();
+                self.model.game.bots.submit(
+                    g,
+                    &self.names,
+                    choice,
+                    &mut |method, path, body| {
+                        if self
+                            .closing
+                            .as_ref()
+                            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            return Err("Application closing".into());
+                        }
+                        lcu.request(g, method, path, body)
+                    },
+                )?;
                 self.model.game.notice = "Bot added".into();
             }
             Job::History => {

@@ -544,12 +544,8 @@ mod tests {
 
     #[test]
     fn shared_settings_backup_takes_precedence_and_legacy_rust_backup_remains_readable() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let base =
-            std::env::temp_dir().join(format!("f1t-settings-{}-{unique}", std::process::id()));
+        let folder = crate::test_dir::TestDir::new();
+        let base = folder.join("settings");
         let cpp_dir = base.join("F1tExt");
         let rust_dir = base.join("F1tRust");
         fs::create_dir_all(&cpp_dir).unwrap();

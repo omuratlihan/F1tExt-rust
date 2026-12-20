@@ -25,6 +25,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 120
     env:
+      F1TEXT_WINDOWS_PROFILE: hosted-windows-2025
       APPROVED_SHA: ${{ inputs.approved_sha }}
     steps:
       - name: Check dispatch before checkout
@@ -56,29 +57,29 @@ jobs:
       - name: Verify checkout and prepare isolated dependencies
         timeout-minutes: 45
         run: |-
-          $head = git rev-parse --verify HEAD
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $changes = git status --porcelain --untracked-files=all --ignored
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host 'setup start git.verify'
+          $head = git rev-parse --verify HEAD 2>$null
+          if ($LASTEXITCODE) { Write-Host "::error::setup fail git.rev-parse exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+          $changes = git status --porcelain --untracked-files=all --ignored 2>$null
+          if ($LASTEXITCODE) { Write-Host "::error::setup fail git.status exit=$LASTEXITCODE"; exit $LASTEXITCODE }
           if ($changes -or $head -cne $env:APPROVED_SHA -or $head -cne $env:GITHUB_SHA -or
-              $head -cne $env:GITHUB_WORKFLOW_SHA) { throw 'Unexpected checkout' }
+              $head -cne $env:GITHUB_WORKFLOW_SHA) { Write-Host '::error::setup fail git.verify Unexpected checkout'; exit 1 }
           $account = "$env:GITHUB_ACTOR_ID+$env:GITHUB_ACTOR@users.noreply.github.com"
-          $headers = @(git show -s --no-notes --format=%ae%n%ce HEAD)
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($headers.Count -ne 2 -or $headers[0] -cne $account -or $headers[1] -cne $account) { throw 'Unexpected operator' }
+          $headers = @(git show -s --no-notes --format=%ae%n%ce HEAD 2>$null)
+          if ($LASTEXITCODE) { Write-Host "::error::setup fail git.headers exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+          if ($headers.Count -ne 2 -or $headers[0] -cne $account -or $headers[1] -cne $account) { Write-Host '::error::setup fail git.verify Unexpected operator'; exit 1 }
           Write-Host "Checkout $head"
-          pwsh -NoProfile -File tools/ci/bootstrap.ps1 *> "$env:RUNNER_TEMP/bootstrap.log"
+          Write-Host 'setup ok git.verify'
+          try { & ./tools/ci/prepare.ps1 }
+          catch {
+            $reason = 'unexpected launcher exception'
+            if ($_.Exception -is [Management.Automation.CommandNotFoundException]) { $reason = 'launcher missing' }
+            if ($_.Exception -is [Management.Automation.ParseException]) { $reason = 'launcher syntax error' }
+            if ($_.Exception -is [Management.Automation.ParameterBindingException]) { $reason = 'launcher binding failed' }
+            Write-Host "::error::setup fail prepare.ps1 $reason"
+            exit 1
+          }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $head = git rev-parse --verify HEAD
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $changes = git status --porcelain --untracked-files=all
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($changes -or $head -cne $env:APPROVED_SHA) { throw 'Source changed before loading verification helpers' }
-          try {
-            . ./tools/ci/hosted.ps1
-            $setup = Enter-HostedGate
-            Write-BootstrapSummary $setup
-          } catch { throw 'Bootstrap receipt verification failed' }
 
       - name: Verify tooling
         timeout-minutes: 5
@@ -108,7 +109,7 @@ jobs:
             . ./tools/ci/hosted.ps1
             $setup = Enter-HostedGate
             Confirm-HostedTooling $setup
-            pwsh -NoProfile -File scripts/verify-local.ps1 -Suite Core *> "$env:RUNNER_TEMP/core.log"
+            pwsh -NoProfile -File scripts/verify-local.ps1 -Suite Core -HostedCore *> "$env:RUNNER_TEMP/core.log"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             Confirm-HostedCore $setup
           } catch { throw 'Core verification failed' }

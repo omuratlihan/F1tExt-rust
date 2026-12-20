@@ -1,3 +1,6 @@
+pub mod fixture;
+mod identifiers;
+
 use crate::champ_select::Panel;
 use reqwest::blocking::Client;
 use serde_json::Value;
@@ -68,7 +71,10 @@ pub struct Request {
     pub enemy: u64,
     pub role: Role,
     pub patch: String,
-    slug: String,
+    slug: &'static str,
+    // Unique within the view session, including A -> B -> A and manual retry.
+    // Public matchup data can still be shared across attempts.
+    pub attempt: u64,
 }
 
 impl Request {
@@ -76,58 +82,47 @@ impl Request {
         generation: u64,
         game: Option<u64>,
         enemy: u64,
-        enemy_name: &str,
+        // Keep the existing caller contract, but never interpret a UI label as identity.
+        _display_label: &str,
         role: Role,
         patch: &str,
-    ) -> Result<Self, String> {
-        let version: Vec<_> = patch.split('.').take(2).collect();
-        if enemy == 0
-            || version.len() != 2
-            || version
-                .iter()
-                .any(|part| part.is_empty() || part.parse::<u16>().is_err())
-        {
-            return Err("Counter needs a champion and the current patch".into());
+    ) -> Result<Self, &'static str> {
+        let version = crate::patch::prefix(patch).ok_or("Invalid Counter patch")?;
+        if enemy == 0 {
+            return Err("Missing champion ID");
         }
-        let slug = match enemy {
-            20 => "nunu".into(),
-            62 => "wukong".into(),
-            888 => "renata".into(),
-            _ => enemy_name
-                .chars()
-                .filter(char::is_ascii_alphanumeric)
-                .flat_map(char::to_lowercase)
-                .collect::<String>(),
-        };
-        if slug.is_empty() {
-            return Err("Counter champion name unavailable".into());
-        }
+        let slug = identifiers::slug(enemy).ok_or("Unsupported champion ID")?;
         Ok(Self {
             generation,
             game,
             enemy,
             role,
-            patch: version.join("."),
+            patch: version,
             slug,
+            attempt: 0,
         })
     }
 
     fn key(&self) -> Key {
         Key {
             enemy: self.enemy,
+            slug: self.slug,
             role: self.role,
             patch: self.patch.clone(),
         }
     }
 
     pub fn source_url(&self) -> String {
-        format!(
-            "https://lolalytics.com/lol/{}/counters/?lane={}&vslane={}&tier=all&patch={}",
-            self.slug,
-            self.role.lane(),
-            self.role.lane(),
-            self.patch,
-        )
+        let mut url = reqwest::Url::parse("https://lolalytics.com").expect("fixed HTTPS origin");
+        url.path_segments_mut()
+            .expect("hierarchical URL")
+            .extend(["lol", self.slug, "counters", ""]);
+        url.query_pairs_mut()
+            .append_pair("lane", self.role.lane())
+            .append_pair("vslane", self.role.lane())
+            .append_pair("tier", "all")
+            .append_pair("patch", &self.patch);
+        url.into()
     }
 }
 
@@ -185,6 +180,7 @@ impl Results {
 #[derive(PartialEq, Eq, Hash)]
 struct Key {
     enemy: u64,
+    slug: &'static str,
     role: Role,
     patch: String,
 }
@@ -202,6 +198,14 @@ pub struct Service {
 
 impl Service {
     pub fn load(&mut self, request: &Request) -> Result<Results, String> {
+        self.load_with(request, Self::fetch)
+    }
+
+    fn load_with(
+        &mut self,
+        request: &Request,
+        fetch: impl FnOnce(&mut Self, &Request) -> Result<Vec<u8>, String>,
+    ) -> Result<Results, String> {
         self.cache
             .retain(|_, entry| entry.loaded.elapsed() < CACHE_LIFETIME);
         let key = request.key();
@@ -210,6 +214,27 @@ impl Service {
             results.request = request.clone();
             return Ok(results);
         }
+        let bytes = fetch(self, request)?;
+        if bytes.len() as u64 > MAX_RESPONSE {
+            return Err("Counter statistics response is too large".into());
+        }
+        let html =
+            std::str::from_utf8(&bytes).map_err(|_| "Invalid counter statistics encoding")?;
+        let results = parse(html, request)?;
+        if self.cache.len() >= 32 {
+            self.cache.clear();
+        }
+        self.cache.insert(
+            key,
+            Cached {
+                loaded: Instant::now(),
+                results: results.clone(),
+            },
+        );
+        Ok(results)
+    }
+
+    fn fetch(&mut self, request: &Request) -> Result<Vec<u8>, String> {
         if self.http.is_none() {
             self.http = Some(
                 Client::builder()
@@ -246,23 +271,7 @@ impl Service {
             .take(MAX_RESPONSE + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| "Could not read counter statistics")?;
-        if bytes.len() as u64 > MAX_RESPONSE {
-            return Err("Counter statistics response is too large".into());
-        }
-        let html =
-            std::str::from_utf8(&bytes).map_err(|_| "Invalid counter statistics encoding")?;
-        let results = parse(html, request)?;
-        if self.cache.len() >= 32 {
-            self.cache.clear();
-        }
-        self.cache.insert(
-            key,
-            Cached {
-                loaded: Instant::now(),
-                results: results.clone(),
-            },
-        );
-        Ok(results)
+        Ok(bytes)
     }
 }
 
@@ -299,12 +308,16 @@ fn parse(html: &str, request: &Request) -> Result<Results, String> {
     let pool = root["objs"]
         .as_array()
         .ok_or("Counter statistics object pool missing")?;
-    let nav = pool
+    let mut contexts = pool
         .iter()
-        .find(|value| value.get("vsLane").is_some() && value.get("page").is_some())
+        .filter(|value| value.get("vsLane").is_some() && value.get("page").is_some());
+    let nav = contexts
+        .next()
         .ok_or("Counter statistics context missing")?;
     let field = |key: &str| resolve(pool, &nav[key]).as_str().unwrap_or_default();
-    if numeric(pool, &nav["cid"]) != Some(request.enemy as f64)
+    if contexts.next().is_some()
+        || resolve(pool, &nav["cid"]).as_u64() != Some(request.enemy)
+        || (nav.get("champion").is_some() && field("champion") != request.slug)
         || field("page") != "counters"
         || field("mode") != "ranked"
         || field("lane") != request.role.lane()
@@ -325,9 +338,9 @@ fn parse(html: &str, request: &Request) -> Result<Results, String> {
         .filter(|entry| entry.get("vsWr").is_some() && entry.get("d2").is_some())
     {
         found = true;
-        let Some(champion) = numeric(pool, &entry["cid"])
-            .filter(|number| *number > 0. && number.fract() == 0. && *number < 100_000.)
-            .map(|number| number as u64)
+        let Some(champion) = resolve(pool, &entry["cid"])
+            .as_u64()
+            .filter(|&id| identifiers::slug(id).is_some())
         else {
             continue;
         };
@@ -384,10 +397,40 @@ mod tests {
         Request::new(1, Some(42), 22, "Ashe", Role::Bottom, "16.22.1").unwrap()
     }
 
+    #[test]
+    fn localized_labels_cannot_choose_the_provider_path() {
+        // Riot Data Dragon 16.24.1 en_US, fr_FR, ko_KR. Last two are
+        // synthetic colliding labels, as distinct from observed translations.
+        for (enemy, label, slug) in [
+            (11, "Maître Yi", "masteryi"),
+            (11, "Master Yi", "masteryi"),
+            (22, "애쉬", "ashe"),
+            (22, "Ashe", "ashe"),
+            (22, "#22", "ashe"),
+            (20, "Nunu & Willump", "nunu"),
+            (62, "오공", "wukong"),
+            (888, "Renata Glasc", "renata"),
+            (145, "Kai'Sa", "kaisa"),
+            (22, "A'she", "ashe"),
+            (51, "Ashe", "caitlyn"),
+        ] {
+            let request = Request::new(1, Some(42), enemy, label, Role::Bottom, "16.24.1").unwrap();
+            assert_eq!(
+                request.source_url(),
+                format!(
+                    "https://lolalytics.com/lol/{slug}/counters/?lane=bottom&vslane=bottom&tier=all&patch=16.24"
+                ),
+                "{enemy} {label}"
+            );
+        }
+    }
+
     fn page() -> String {
-        format!(
-            "<script type=\"qwik/json\">{}</script>",
-            json!({"objs":[
+        page_with(|_| {})
+    }
+
+    fn page_with(change: impl FnOnce(&mut Vec<Value>)) -> String {
+        let mut body = json!({"objs":[
                 {"cid":22,"page":"1","mode":"2","lane":"3","vsLane":"3","tier":"4","region":"4","patch":"5"},
                 "counters", "ranked", "bottom", "all", "16.22",
                 {"cid":51,"vsWr":46.0,"d2":-2.0,"n":10000},
@@ -395,8 +438,112 @@ mod tests {
                 {"cid":110,"vsWr":54.0,"d2":3.0,"n":20000},
                 {"cid":202,"vsWr":44.0,"d2":-5.0,"n":100},
                 {"cid":21,"vsWr":48.0,"d2":-1.0,"n":5000}
-            ]})
-        )
+        ]});
+        change(body["objs"].as_array_mut().unwrap());
+        format!("<script type=\"qwik/json\">{body}</script>")
+    }
+
+    #[test]
+    fn untrusted_labels_and_invalid_ids_cannot_override_the_counter_origin_or_query() {
+        for name in [
+            "",
+            "..",
+            "/lol/vi",
+            "A?x=1#",
+            "https://example.org",
+            "Ａshe",
+            "x\0\n",
+        ] {
+            let build = |id| Request::new(5, None, id, name, Role::Middle, "16.24.2.123456");
+            let url = build(22).unwrap().source_url();
+            assert_eq!(
+                url,
+                "https://lolalytics.com/lol/ashe/counters/?lane=middle&vslane=middle&tier=all&patch=16.24"
+            );
+            assert_eq!(build(0).unwrap_err(), "Missing champion ID");
+            for id in [9999, u64::MAX] {
+                assert_eq!(build(id).unwrap_err(), "Unsupported champion ID");
+            }
+        }
+        for patch in ["16.24#frag", "16.24?a", "16.24/..", "16.24\n", "16.２４"] {
+            assert!(Request::new(5, None, 22, "Ashe", Role::Middle, patch).is_err());
+        }
+    }
+
+    #[test]
+    fn public_cache_shares_locales_and_rebinds_attempts_but_keeps_matchups_distinct() {
+        let mut service = Service::default();
+        let mut sent = Vec::new();
+        for (attempt, enemy, label, role, patch) in [
+            (1, 22, "Ashe", Role::Bottom, "16.22.1"),
+            (2, 22, "애쉬", Role::Bottom, "16.22.2"),
+            (3, 11, "Ashe", Role::Bottom, "16.22"),
+            (4, 22, "Ashe", Role::Bottom, "16.23"),
+            (5, 22, "Ashe", Role::Top, "16.23"),
+        ] {
+            let mut r =
+                Request::new(attempt, Some(50 + attempt), enemy, label, role, patch).unwrap();
+            r.attempt = attempt;
+            let result = service
+                .load_with(&r, |_, req| {
+                    sent.push(req.source_url());
+                    Ok(page_with(|p| {
+                        p[0]["cid"] = json!(enemy);
+                        p[3] = json!(role.lane());
+                        p[5] = json!(req.patch);
+                    })
+                    .into_bytes())
+                })
+                .unwrap();
+            assert_eq!(result.request, r);
+            assert_eq!(result.source_url, r.source_url());
+            assert!(!result.rows.is_empty());
+        }
+        assert_eq!(
+            sent,
+            [
+                "https://lolalytics.com/lol/ashe/counters/?lane=bottom&vslane=bottom&tier=all&patch=16.22",
+                "https://lolalytics.com/lol/masteryi/counters/?lane=bottom&vslane=bottom&tier=all&patch=16.22",
+                "https://lolalytics.com/lol/ashe/counters/?lane=bottom&vslane=bottom&tier=all&patch=16.23",
+                "https://lolalytics.com/lol/ashe/counters/?lane=top&vslane=top&tier=all&patch=16.23",
+            ]
+        );
+        assert!(service.http.is_none());
+    }
+
+    #[test]
+    fn provider_context_must_agree_and_recommendations_require_known_integer_ids() {
+        let mut service = Service::default();
+        let r = request();
+        for invalid in [
+            page_with(|p| p[0]["cid"] = json!(51)),
+            page_with(|p| p[0]["champion"] = json!("caitlyn")),
+            page_with(|p| p[0]["champion"] = json!("../ashe")),
+            page_with(|p| p[0]["vsLane"] = json!("2")),
+            page_with(|p| p[0]["tier"] = json!("2")),
+            page_with(|p| p.push(p[0].clone())),
+        ] {
+            assert!(
+                service
+                    .load_with(&r, |_, _| Ok(invalid.into_bytes()))
+                    .unwrap_err()
+                    .contains("different champion")
+            );
+            assert!(service.cache.is_empty());
+        }
+        // Exercise one-level base-36 references as used by Qwik.
+        let data = page_with(|p| {
+            p.extend([json!(22), json!("ashe"), json!(51)]);
+            p[0]["cid"] = json!("b");
+            p[0]["champion"] = json!("c");
+            p[0]["champName"] = json!("애쉬");
+            p[6]["cid"] = json!("d");
+            p[7]["cid"] = json!(9001);
+            p[10]["cid"] = json!(21.5);
+        });
+        let result = parse(&data, &r).unwrap();
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.rows[0].champion, 51);
     }
 
     #[test]

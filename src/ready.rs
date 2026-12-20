@@ -1,8 +1,13 @@
+use crate::automation::{Feedback, Live, Outcome, Publisher, Scope, Turn, Update};
 use crate::lcu::Lcu;
 use reqwest::Method;
 use std::{
     hash::{BuildHasher, RandomState},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -84,190 +89,503 @@ fn reaction_delay(base_ms: i32) -> Duration {
     Duration::from_millis((base + jitter + reaction) as u64)
 }
 
+#[derive(Default)]
+pub struct Check {
+    gate: Gate,
+    receipt: Option<Outcome>,
+    answered: bool,
+}
+
+impl Check {
+    fn reconnect(&mut self) {
+        // No server check ID is available. Keep a dispatch guard for the
+        // same player until an answer or a different phase is observed.
+        let attempted = !self.answered && self.receipt.is_some();
+        *self = Self::default();
+        if attempted {
+            self.receipt = Some(Outcome::NotSent("already attempted before reconnect"));
+        }
+    }
+
+    pub fn observe(
+        &mut self,
+        response: Option<&str>,
+        config: &Config,
+        delay: impl FnOnce() -> Duration,
+        turn: &mut Turn,
+        feedback: &mut Feedback,
+    ) {
+        feedback.scope = Scope::Ready;
+        match response {
+            Some("None") => {
+                if self.answered {
+                    *self = Self::default();
+                }
+                if let Some(receipt) = self.receipt {
+                    feedback.show("Auto accept", receipt);
+                } else if self.gate.tick(
+                    config.session_generation,
+                    true,
+                    turn.now,
+                    Duration::from_millis(config.delay_ms.clamp(0, 10000) as u64),
+                    delay,
+                ) {
+                    self.receipt =
+                        turn.write(Method::POST, "/lol-matchmaking/v1/ready-check/accept", None);
+                    if let Some(receipt) = self.receipt {
+                        feedback.show("Auto accept", receipt);
+                    }
+                } else {
+                    feedback.show("Auto accept", Outcome::Waiting);
+                }
+            }
+            Some("Accepted" | "Declined") => {
+                self.answered = true;
+                if self.receipt.is_some() && response == Some("Accepted") {
+                    self.receipt = Some(Outcome::Confirmed);
+                    feedback.show("Auto accept", Outcome::Confirmed);
+                } else {
+                    self.receipt = None;
+                }
+            }
+            _ => {
+                feedback.problem = Some("Ready check unavailable. Response could not be verified.");
+                if let Some(receipt) = self.receipt {
+                    feedback.show("Auto accept", receipt);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Settings {
+    config: Config,
+    player: String,
+    session: u64,
+    revision: u64,
+    binding: crate::lcu::Binding,
+}
+
+impl Settings {
+    fn apply(
+        &self,
+        previous: &Settings,
+        last_player: &mut String,
+        check: &mut Check,
+        draft: &mut crate::champ_select::Automation,
+    ) -> bool {
+        // An initially empty identity can resolve without changing either
+        // generation. Never forget the last known owner during that gap.
+        let new_player = !self.player.is_empty() && self.player != *last_player;
+        let changed = new_player
+            || previous.config.session_generation != self.config.session_generation
+            || previous.session != self.session;
+        if new_player {
+            last_player.clone_from(&self.player);
+            draft.reset_session();
+            *check = Check::default();
+        } else if changed {
+            draft.reconnect();
+            check.reconnect();
+        } else if !self.config.enabled || previous.config.delay_ms != self.config.delay_ms {
+            check.gate = Gate::default();
+        }
+        draft.configure(&previous.config.draft, &self.config.draft, Instant::now());
+        changed
+    }
+}
+
+pub struct Control {
+    tx: mpsc::Sender<Settings>,
+    revision: Arc<AtomicU64>,
+}
+
+pub struct Inbox {
+    rx: mpsc::Receiver<Settings>,
+    revision: Arc<AtomicU64>,
+    closing: Arc<AtomicBool>,
+}
+
+pub fn channel(closing: Arc<AtomicBool>) -> (Control, Inbox) {
+    let (tx, rx) = mpsc::channel();
+    let revision = Arc::new(AtomicU64::new(0));
+    (
+        Control {
+            tx,
+            revision: revision.clone(),
+        },
+        Inbox {
+            rx,
+            revision,
+            closing,
+        },
+    )
+}
+
+impl Control {
+    pub fn current(&self, revision: u64) -> bool {
+        self.revision.load(Ordering::Acquire) == revision
+    }
+
+    pub fn configure(
+        &self,
+        config: &Config,
+        model: &crate::stats::Model,
+        view: &mut crate::ui::View,
+    ) {
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        view.automation.expect(revision);
+        if self
+            .tx
+            .send(Settings {
+                config: config.clone(),
+                player: model.player.puuid.clone(),
+                session: view.session,
+                revision,
+                binding: model.binding.clone(),
+            })
+            .is_err()
+        {
+            view.automation.stopped = true;
+        }
+    }
+}
+
+impl Inbox {
+    fn current(&self, revision: u64) -> bool {
+        !self.closing.load(Ordering::Acquire) && self.revision.load(Ordering::Acquire) == revision
+    }
+}
+
+// A worker exit (including unwinding) invalidates any displayed pending status.
+struct End<F: Fn(Option<Update>) -> bool>(F);
+impl<F: Fn(Option<Update>) -> bool> Drop for End<F> {
+    fn drop(&mut self) {
+        (self.0)(None);
+    }
+}
+
 pub fn run(
-    rx: mpsc::Receiver<Config>,
-    report_honor: impl Fn(String),
+    inbox: Inbox,
+    report_honor: impl Fn(u64, String),
     report_bench: impl Fn(crate::champ_select::BenchChoice, String),
-    mut report_late: impl FnMut(Option<u64>, crate::champ_select::Completion),
-    mut report_postgame: impl FnMut(crate::postgame::Update),
+    report: impl Fn(Option<Update>) -> bool,
+    mut report_postgame: impl FnMut(u64, u64, crate::postgame::Update),
 ) {
+    let report = End(report);
+    let mut publisher = Publisher::default();
     let mut client = Lcu::new(crate::lcu::lockfile());
-    let mut config = Config::default();
-    let mut gate = Gate::default();
-    let mut bound_generation = None;
-    let mut honor = crate::honor::Tracker::default();
-    let mut next_honor = Instant::now();
+    let mut settings = Settings::default();
+    let mut last_player = String::new();
+    let mut check = Check::default();
     let mut draft = crate::champ_select::Automation::default();
-    let mut postgame = crate::postgame::Tracker::default();
-    loop {
+    let mut riot = None;
+    let mut postgame = crate::postgame::Worker::default();
+    let mut finished_bench = None;
+    while !inbox.closing.load(Ordering::Acquire) {
+        let config = &settings.config;
         let next = if config.enabled
             || config.honor
             || config.auto_lobby
             || config.report_review
             || config.draft.enabled()
         {
-            match rx.recv_timeout(Duration::from_millis(250)) {
+            match inbox.rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(next) => Some(next),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         } else {
-            match rx.recv() {
+            match inbox.rx.recv() {
                 Ok(next) => Some(next),
                 Err(_) => break,
             }
         };
         if let Some(next) = next {
-            if config.session_generation != next.session_generation {
-                honor = Default::default();
-                postgame = Default::default();
-                draft = Default::default();
+            let new_player = !next.player.is_empty() && next.player != last_player;
+            if next.apply(&settings, &mut last_player, &mut check, &mut draft) {
+                if new_player {
+                    postgame.change_player(&last_player);
+                } else {
+                    postgame.reconnect();
+                }
+                riot = None;
+                finished_bench = None;
             }
-            postgame.configure(&next);
-            config = next;
-            gate = Gate::default();
-            bound_generation = None;
+            postgame.configure(&next.config);
+            settings = next;
             continue;
         }
-        if client.refresh().ok() != Some(true) {
-            gate = Gate::default();
-            config.enabled = false;
-            config.honor = false;
-            config.auto_lobby = false;
-            config.report_review = false;
-            config.draft = Default::default();
-            draft = Default::default();
-            honor = crate::honor::Tracker::default();
-            postgame = crate::postgame::Tracker::default();
+
+        let revision = settings.revision;
+        let mut publish = |feedback| {
+            publisher
+                .changed(revision, feedback)
+                .is_none_or(|update| (report.0)(Some(update)))
+        };
+        if !inbox.current(revision) {
+            continue;
+        }
+        if client.refresh() != Ok(true) || !settings.binding.matches(&client) {
+            if !publish(Feedback {
+                problem: Some("Automation paused. Client session unavailable."),
+                ..Default::default()
+            }) {
+                break;
+            }
             continue;
         }
         let generation = client.generation;
-        if *bound_generation.get_or_insert(generation) != generation {
-            config.enabled = false;
-            config.honor = false;
-            config.auto_lobby = false;
-            config.report_review = false;
-            config.draft = Default::default();
-            draft = Default::default();
-            honor = crate::honor::Tracker::default();
-            postgame = crate::postgame::Tracker::default();
-            gate = Gate::default();
+        let current = || inbox.current(revision) && settings.binding.active();
+        let phase = client.get(generation, "/lol-gameflow/v1/gameflow-phase");
+        let phase = phase
+            .as_ref()
+            .ok()
+            .and_then(|value| value.as_str())
+            .filter(|s| !s.is_empty());
+        if !current() {
             continue;
         }
-        let phase = client
-            .get(generation, "/lol-gameflow/v1/gameflow-phase")
-            .ok();
-        let phase = phase.as_ref().and_then(|value| value.as_str());
-        let pending = config.enabled
-            && phase == Some("ReadyCheck")
-            && client
-                .get(generation, "/lol-matchmaking/v1/ready-check")
-                .ok()
-                .is_some_and(|v| v["playerResponse"].as_str() == Some("None"));
-        let due = gate.tick(
-            generation,
-            pending,
-            Instant::now(),
-            Duration::from_millis(config.delay_ms.clamp(0, 10000) as u64),
-            || reaction_delay(config.delay_ms),
-        );
-        match rx.try_recv() {
-            Ok(next) => {
-                if config.session_generation != next.session_generation {
-                    honor = Default::default();
-                    postgame = Default::default();
-                    draft = Default::default();
-                }
-                postgame.configure(&next);
-                config = next;
-                gate = Gate::default();
-                bound_generation = None;
+        let mut feedback = Feedback::default();
+        if let Some(phase) = phase {
+            if matches!(
+                phase,
+                "None"
+                    | "Lobby"
+                    | "Matchmaking"
+                    | "ChampSelect"
+                    | "GameStart"
+                    | "InProgress"
+                    | "Reconnect"
+                    | "WaitingForStats"
+                    | "PreEndOfGame"
+                    | "EndOfGame"
+            ) {
+                check = Default::default();
+            }
+            if phase != "ChampSelect" {
+                draft.leave();
+                riot = None;
+            }
+        } else if config.enabled || config.draft.enabled() {
+            feedback.problem = Some("Automation paused. Client phase unavailable.");
+        }
+
+        if config.enabled && phase == Some("ReadyCheck") {
+            let value = client.get(generation, "/lol-matchmaking/v1/ready-check");
+            if !current() || client.generation != generation {
                 continue;
             }
-            Err(mpsc::TryRecvError::Disconnected) => break,
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        if due {
-            let _ = client.request(
+            let response = value
+                .as_ref()
+                .ok()
+                .and_then(|v| v["playerResponse"].as_str());
+            let mut live = Live {
+                lcu: &mut client,
+                riot: &mut riot,
                 generation,
-                Method::POST,
-                "/lol-matchmaking/v1/ready-check/accept",
-                None,
+                current: &current,
+            };
+            check.observe(
+                response,
+                config,
+                || reaction_delay(config.delay_ms),
+                &mut Turn::new(Instant::now(), &mut live),
+                &mut feedback,
             );
         }
-        if let Some(choice) = config.draft.bench {
+
+        let choice = config
+            .draft
+            .bench
+            .filter(|choice| Some(*choice) != finished_bench);
+        if let Some(choice) = choice {
             let status = if phase.is_some_and(|phase| phase != "ChampSelect") {
-                Some("Champ select closed; bench swap cancelled".into())
+                Some("Champ select closed; bench swap cancelled")
             } else if choice.started.elapsed() >= Duration::from_secs(10) {
-                Some("Could not take the champion from the bench".into())
+                Some("Could not take the champion from the bench")
             } else {
                 None
             };
             if let Some(status) = status {
-                config.draft.bench = None;
-                report_bench(choice, status);
+                finished_bench = Some(choice);
+                report_bench(choice, status.into());
             }
         }
-        if phase == Some("ChampSelect") && config.draft.enabled() {
-            if let Ok(session) = crate::champ_select::session(&mut client, generation) {
-                match rx.try_recv() {
-                    Ok(next) => {
-                        if config.session_generation != next.session_generation {
-                            honor = Default::default();
-                            postgame = Default::default();
-                            draft = Default::default();
-                        }
-                        postgame.configure(&next);
-                        config = next;
-                        gate = Gate::default();
-                        continue;
+        if phase == Some("ChampSelect") && config.draft.enabled() && current() {
+            let session = crate::champ_select::session(&mut client, generation);
+            if !current() || client.generation != generation {
+                continue;
+            }
+            match session {
+                Ok(session) if draft.owns(&session) => {
+                    let mut live = Live {
+                        lcu: &mut client,
+                        riot: &mut riot,
+                        generation,
+                        current: &current,
+                    };
+                    let mut turn = Turn::new(Instant::now(), &mut live);
+                    if let Some(choice) = choice
+                        && Some(choice) != finished_bench
+                        && let Some(status) =
+                            crate::champ_select::try_bench(&mut turn, &session, choice)
+                    {
+                        finished_bench = Some(choice);
+                        report_bench(choice, status);
                     }
-                    Err(mpsc::TryRecvError::Disconnected) => break,
-                    Err(mpsc::TryRecvError::Empty) => {}
+                    draft.tick(&session, &config.draft, &mut turn, &mut feedback);
                 }
-                if let Some(choice) = config.draft.bench
-                    && let Some(status) =
-                        crate::champ_select::try_bench(&mut client, generation, &session, choice)
-                {
-                    config.draft.bench = None;
-                    report_bench(choice, status);
+                _ => {
+                    feedback.problem = Some("Draft unavailable. Could not verify current actions.")
                 }
-                let _ = draft.tick(
-                    &mut client,
-                    generation,
-                    &session,
-                    &config.draft,
-                    &mut report_late,
-                );
             }
-        } else if phase.is_some() {
-            draft = Default::default();
         }
-        if config.honor
-            && matches!(phase, Some("PreEndOfGame" | "EndOfGame"))
-            && Instant::now() >= next_honor
+        if !current() || client.generation != generation {
+            continue;
+        }
+        if matches!(phase, Some("ChampSelect" | "ReadyCheck"))
+            && (client.refresh() != Ok(true) || client.generation != generation || !current())
         {
-            next_honor = Instant::now() + Duration::from_secs(2);
-            if let Ok(Some(status)) = honor.vote(&mut client, generation, &config.preferred) {
-                report_honor(status);
-            }
+            continue;
         }
-        if config.auto_lobby || config.report_review {
-            postgame.tick(
-                &mut client,
-                &config,
-                phase,
-                honor.completed_game(),
-                Instant::now(),
-                &mut report_postgame,
-            );
+        if !publish(feedback) {
+            break;
         }
+        postgame.tick(
+            &mut crate::postgame::Turn {
+                client: &mut client,
+                generation,
+                current: &current,
+            },
+            config,
+            phase,
+            Instant::now(),
+            |status| report_honor(revision, status),
+            |update| report_postgame(revision, settings.session, update),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_identity_keeps_the_reconnecting_players_guard_and_releases_it_for_a_new_owner() {
+        let mut previous = Settings::default();
+        let mut owner = String::new();
+        let mut check = Check::default();
+        let mut draft = crate::champ_select::Automation::default();
+        let mut script = crate::automation_fixture::Script::with([
+            Outcome::Unknown("timeout"),
+            Outcome::Acknowledged,
+        ]);
+        let now = Instant::now();
+        for (generation, player) in [
+            (1, ""),
+            (1, "first"),
+            (2, ""),
+            (2, "first"),
+            (3, ""),
+            (3, "second"),
+        ] {
+            let next = Settings {
+                player: player.into(),
+                session: generation,
+                config: Config {
+                    session_generation: generation,
+                    enabled: !player.is_empty(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            next.apply(&previous, &mut owner, &mut check, &mut draft);
+            if next.config.enabled {
+                let mut status = Feedback::default();
+                check.observe(
+                    Some("None"),
+                    &next.config,
+                    || Duration::ZERO,
+                    &mut Turn::new(now + Duration::from_secs(generation), &mut script),
+                    &mut status,
+                );
+                match generation {
+                    1 => assert_eq!(status.lines[0].outcome, Outcome::Unknown("timeout")),
+                    2 => {
+                        assert!(matches!(status.lines[0].outcome, Outcome::NotSent(_)));
+                        assert_eq!(script.writes.len(), 1);
+                    }
+                    _ => assert_eq!(status.lines[0].outcome, Outcome::Acknowledged),
+                }
+            }
+            previous = next;
+        }
+        assert_eq!(script.writes.len(), 2);
+    }
+
+    #[test]
+    fn pending_check_after_reconnect_cannot_reuse_a_prior_reply_or_repeat_a_write() {
+        let mut check = Check::default();
+        let config = Config {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut script = crate::automation_fixture::Script::with([
+            Outcome::Unknown("timeout"),
+            Outcome::Acknowledged,
+        ]);
+        let now = Instant::now();
+        for i in 0..4 {
+            if i == 1 {
+                check.reconnect()
+            }
+            let mut feedback = Feedback::default();
+            check.observe(
+                Some(if i == 2 { "Accepted" } else { "None" }),
+                &config,
+                || Duration::ZERO,
+                &mut Turn::new(now + Duration::from_secs(i), &mut script),
+                &mut feedback,
+            );
+            if i == 1 {
+                assert!(matches!(feedback.lines[0].outcome, Outcome::NotSent(_)));
+                assert_eq!(script.writes.len(), 1);
+            }
+        }
+        assert_eq!(script.writes.len(), 2);
+    }
+
+    #[test]
+    fn a_new_revision_or_shutdown_cancels_queued_work_and_failed_channels_are_visible() {
+        let closing = Arc::new(AtomicBool::new(false));
+        let (control, inbox) = channel(closing.clone());
+        let mut view = crate::ui::View::default();
+        let model = crate::stats::Model::default();
+        let config = Config {
+            enabled: true,
+            session_generation: 7,
+            ..Default::default()
+        };
+        control.configure(&config, &model, &mut view);
+        let old = inbox.rx.recv().unwrap();
+        assert!(inbox.current(old.revision));
+        control.configure(&Config::default(), &model, &mut view);
+        assert!(!inbox.current(old.revision));
+        let disabled = inbox.rx.recv().unwrap();
+        assert!(!disabled.config.enabled);
+        control.configure(&config, &model, &mut view);
+        let current = inbox.rx.recv().unwrap();
+        closing.store(true, Ordering::Release);
+        assert!(!inbox.current(current.revision));
+        drop(inbox);
+        control.configure(&config, &model, &mut view);
+        assert!(view.automation.stopped);
+        let (tx, rx) = mpsc::channel();
+        drop(End(|update| tx.send(update).is_ok()));
+        assert!(rx.try_recv().unwrap().is_none());
+    }
     #[test]
     fn a_second_check_does_not_require_observing_a_phase_change() {
         let mut gate = Gate::default();

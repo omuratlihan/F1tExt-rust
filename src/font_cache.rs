@@ -73,8 +73,9 @@ impl Cache {
             return None;
         }
         let mut values = [0; 11];
-        for (value, bytes) in values.iter_mut().zip(header[16..].chunks_exact(4)) {
-            *value = u32::from_le_bytes(bytes.try_into().ok()?);
+        let (fields, _) = header[16..].as_chunks::<4>();
+        for (value, &bytes) in values.iter_mut().zip(fields) {
+            *value = u32::from_le_bytes(bytes);
         }
         let [
             width,
@@ -206,10 +207,8 @@ impl Cache {
             if stride == 4 {
                 rgba
             } else {
-                coverage = rgba
-                    .chunks_exact(4)
-                    .map(|pixel| pixel[3])
-                    .collect::<Vec<_>>();
+                let (pixels, _) = rgba.as_chunks::<4>();
+                coverage = pixels.iter().map(|pixel| pixel[3]).collect::<Vec<_>>();
                 &coverage
             }
         };
@@ -229,7 +228,8 @@ impl Cache {
             font.DotChar,
             stride,
         ];
-        for (bytes, value) in header[16..].chunks_exact_mut(4).zip(values) {
+        let (fields, _) = header[16..].as_chunks_mut::<4>();
+        for (bytes, value) in fields.iter_mut().zip(values) {
             bytes.copy_from_slice(&value.to_le_bytes());
         }
         let parent = self.path.parent().unwrap_or(Path::new("."));
