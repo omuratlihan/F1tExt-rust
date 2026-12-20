@@ -2,7 +2,8 @@ use crate::champ_select::{Action as Draft, Panel as DraftPanel};
 use crate::controls::Action;
 use crate::game::{Action as Lobby, POSITIONS};
 use crate::palette;
-use crate::private_room::RoomMode;
+use crate::preferences::{CloseAction, SaveState};
+use crate::private_room::{Bot, Bots, RoomMode};
 use crate::stats::{self, Job, Model};
 use imgui::{StyleColor, TableFlags as T, Ui, WindowFlags};
 
@@ -94,6 +95,46 @@ fn status(ui: &Ui, message: &str) {
     ui.text_wrapped(message);
 }
 
+// Draw instead of the tabs so a previous popup, disabled group or input losing
+// focus cannot intercept the decision or trigger another preference write.
+pub fn save_failure(ui: &Ui, error: &str, open: bool) -> Option<CloseAction> {
+    const TITLE: &str = "Settings could not be saved";
+    if open {
+        ui.open_popup(TITLE);
+    }
+    let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([16., 12.]));
+    let _spacing = ui.push_style_var(imgui::StyleVar::ItemSpacing([10., 10.]));
+    let _popup = ui
+        .modal_popup_config(TITLE)
+        .always_auto_resize(true)
+        .resizable(false)
+        .movable(false)
+        .begin_popup()?;
+    ui.child_window("##save_error").size([540., 84.]).build(|| {
+        let _color = ui.push_style_color(StyleColor::Text, palette::STATUS_ERROR);
+        ui.text_wrapped(error);
+    });
+    ui.text("Retry the save or cancel to return to the application.");
+    ui.text("Exiting without saving will lose unsaved preference changes.");
+    ui.separator();
+    let retry = ui.button_with_size("Retry save", [120., 28.]);
+    ui.same_line();
+    let cancel = ui.button_with_size("Cancel", [120., 28.]);
+    ui.set_item_default_focus();
+    ui.same_line_with_pos(376.);
+    let discard = ui.button_with_size("Exit without saving", [180., 28.]);
+    if cancel || ui.is_key_pressed_no_repeat(imgui::Key::Escape) {
+        ui.close_current_popup();
+        Some(CloseAction::Cancel)
+    } else if retry {
+        Some(CloseAction::Retry)
+    } else if discard {
+        Some(CloseAction::Discard)
+    } else {
+        None
+    }
+}
+
 fn section(ui: &Ui, label: &str) {
     // Match the C++ reference's SeparatorText geometry.
     const PAD_X: f32 = 20.;
@@ -154,6 +195,102 @@ fn inline_slider(
 fn right_align(ui: &Ui, width: f32) {
     let [x, y] = ui.cursor_pos();
     ui.set_cursor_pos([x + (ui.content_region_avail()[0] - width).max(0.), y]);
+}
+
+#[derive(Default)]
+pub struct BotSelection {
+    id: u64,
+    level: Option<&'static str>,
+    team: usize,
+    pub foreground: bool,
+}
+
+impl BotSelection {
+    // Never transfer a list index to another bot or a refreshed catalog.
+    fn reconcile<'a>(&mut self, bots: &'a Bots) -> Option<&'a Bot> {
+        let bot = bots.find(self.id);
+        if bot.is_none() {
+            self.id = 0;
+        }
+        self.level = self
+            .level
+            .filter(|level| bot.is_some_and(|b| b.supports(level)));
+        bot
+    }
+
+    pub fn draw(&mut self, ui: &Ui, bots: &Bots, loading: Option<&str>) -> Option<Job> {
+        let _scope = ui.push_id("private-room-bots");
+        let loading_bots = self.foreground && loading.is_some();
+        let selected = self.reconcile(bots);
+        let mut job = None;
+        let preview = if loading_bots {
+            "Loading bots..."
+        } else if !bots.loaded() {
+            "Bot"
+        } else if bots.entries().is_empty() {
+            "No bots"
+        } else {
+            selected.map_or("Choose bot", |bot| &bot.name)
+        };
+        {
+            let _disabled = ui.begin_disabled(bots.entries().is_empty());
+            if let Some(_combo) = ui.begin_combo("##availableBots", preview) {
+                for bot in bots.entries() {
+                    let _id = ui.push_id_usize(bot.id as usize);
+                    if ui
+                        .selectable_config(&bot.name)
+                        .selected(bot.id == self.id)
+                        .build()
+                    {
+                        self.id = bot.id;
+                    }
+                }
+            }
+        }
+        ui.same_line();
+        if ui.button(if bots.loaded() { "Reload" } else { "Load" }) {
+            job = Some(Job::LoadBots);
+        }
+        let selected = self.reconcile(bots);
+        let choices = selected.map_or(&[][..], Bot::choices);
+        {
+            let _disabled = ui.begin_disabled(choices.is_empty());
+            let prompt = selected.map_or("Difficulty", Bot::prompt);
+            let preview = if loading_bots {
+                "Checking levels..."
+            } else {
+                self.level.unwrap_or(prompt)
+            };
+            ui.set_next_item_width(-1.);
+            if let Some(_combo) = ui.begin_combo("##botDifficulty", preview) {
+                for &level in choices {
+                    if ui
+                        .selectable_config(level)
+                        .selected(Some(level) == self.level)
+                        .build()
+                    {
+                        self.level = Some(level);
+                    }
+                }
+            }
+        }
+        let choice = self
+            .level
+            .and_then(|level| bots.choice(self.id, level, self.team == 1));
+        {
+            let _disabled = ui.begin_disabled(choice.is_none());
+            if ui.button("Add bot")
+                && let Some(choice) = choice
+            {
+                job = Some(Job::AddBot(choice));
+            }
+        }
+        ui.same_line();
+        ui.radio_button("Blue", &mut self.team, 0);
+        ui.same_line();
+        ui.radio_button("Red", &mut self.team, 1);
+        job
+    }
 }
 
 fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str) -> Option<Job> {
@@ -223,54 +360,15 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
             job = Some(Job::Game(Lobby::Create(view.queue, view.prefs.roles)));
         }
     }
-    let selected_bot = m
-        .bots
-        .iter()
-        .find(|bot| bot.id == view.bot_id)
-        .or_else(|| m.bots.first());
-    if let Some(_combo) = ui.begin_combo(
-        "##availableBots",
-        selected_bot.map_or("Bot", |bot| &bot.name),
-    ) {
-        if m.bots.is_empty()
-            && view
-                .bots_requested
-                .is_none_or(|time| time.elapsed().as_secs() >= 3)
-        {
-            view.bots_requested = Some(std::time::Instant::now());
-            job = Some(Job::LoadBots);
-        }
-        for bot in &m.bots {
-            let _id = ui.push_id_usize(bot.id as usize);
-            if ui
-                .selectable_config(&bot.name)
-                .selected(selected_bot.is_some_and(|selected| selected.id == bot.id))
-                .build()
-            {
-                view.bot_id = bot.id;
-                view.bot_level = 0;
-            }
-        }
+    if let Some(bot_job) = view.bot_selection.draw(ui, &m.game.bots, loading) {
+        job = Some(bot_job);
     }
-    ui.combo_simple_string(
-        "##botDifficulty",
-        &mut view.bot_level,
-        &crate::private_room::BOT_DIFFICULTIES,
-    );
-    let difficulty = crate::private_room::BOT_DIFFICULTIES[view.bot_level];
-    {
-        let _disabled = ui.begin_disabled(selected_bot.is_none());
-        if ui.button("Add bot")
-            && let Some(bot) = selected_bot
-        {
-            job = Some(Job::AddBot(bot.id, difficulty.into(), view.bot_team == 1));
-        }
-    }
-    ui.same_line();
-    ui.radio_button("Blue", &mut view.bot_team, 0);
-    ui.same_line();
-    ui.radio_button("Red", &mut view.bot_team, 1);
     ui.columns(1, "##modes_end", false);
+    let bot_error = view.bot_selection.foreground && !error.is_empty();
+    if bot_error && loading.is_none() {
+        let _color = ui.push_style_color(StyleColor::Text, palette::STATUS_ERROR);
+        ui.text_wrapped(error);
+    }
     ui.separator();
     ui.set_next_item_width((width / 7.).floor());
     let first = ui.combo_simple_string("##firstRole", &mut view.prefs.roles[0], &POSITIONS);
@@ -403,6 +501,7 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
         "Blue/Red Side notification",
         &mut view.ready.draft.side_notification,
     );
+    automation_status(ui, &m.draft, &view.automation);
     ui.separator();
     if let Some(draft_job) = draft_controls(ui, &m.draft, view) {
         job = Some(draft_job);
@@ -470,8 +569,12 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
         ui.text_disabled(loading);
     }
     let mut output = [
-        error,
-        m.game.notice.as_str(),
+        if bot_error { "" } else { error },
+        if bot_error {
+            ""
+        } else {
+            m.game.notice.as_str()
+        },
         view.honor_status.as_str(),
         view.postgame_status.as_str(),
     ]
@@ -485,6 +588,38 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
             .build();
     }
     job
+}
+
+fn automation_status(ui: &Ui, panel: &DraftPanel, monitor: &crate::automation::Monitor) {
+    use crate::automation::Outcome;
+    if monitor.stopped {
+        ui.text_colored(
+            palette::STATUS_ERROR,
+            "Automation worker unavailable. Check pending actions in the client.",
+        );
+        return;
+    }
+    let feedback = &monitor.feedback;
+    if !feedback.visible(panel) {
+        return;
+    }
+    if let Some(problem) = feedback.problem {
+        ui.text_colored(palette::STATUS_ERROR, problem);
+    }
+    for line in &feedback.lines {
+        if let Some((index, id)) = line.action
+            && panel.local_actions[index].is_some_and(|active| active != id)
+        {
+            continue;
+        }
+        let color = match line.outcome {
+            Outcome::Confirmed => palette::STATUS_SUCCESS,
+            Outcome::Waiting | Outcome::Acknowledged => palette::STATUS,
+            Outcome::Rejected(_) | Outcome::NotSent(_) => palette::STATUS_ERROR,
+            Outcome::Unknown(_) | Outcome::HttpUnknown(_) => palette::PENDING,
+        };
+        ui.text_colored(color, line.text(&panel.champions));
+    }
 }
 
 fn draft_controls(ui: &Ui, panel: &DraftPanel, view: &mut View) -> Option<Job> {
@@ -516,19 +651,6 @@ fn draft_controls(ui: &Ui, panel: &DraftPanel, view: &mut View) -> Option<Job> {
                 &panel.phase
             }
         ));
-    }
-    if panel.active
-        && let Some((game, outcome)) = &view.late_status
-        && *game == panel.game
-    {
-        let status = format!("| {}", outcome.late_message(&panel.champions));
-        let right = ui.cursor_screen_pos()[0] + ui.content_region_avail()[0];
-        if ui.item_rect_max()[0] + ui.clone_style().item_spacing[0] + ui.calc_text_size(&status)[0]
-            <= right
-        {
-            ui.same_line();
-        }
-        ui.text_disabled(status);
     }
     let width = ui.io().display_size[0] + 15.;
     for (index, (kind, auto, button, late)) in [
@@ -599,8 +721,22 @@ struct ChampionPicker {
     committed: bool,
 }
 
+fn counter_label(id: u64, name: &str, names: &[(u64, String)]) -> String {
+    if name.trim().is_empty() || name.contains("##") || name.chars().any(char::is_control) {
+        format!("#{id}")
+    } else if names
+        .iter()
+        .any(|(other, label)| *other != id && label == name)
+    {
+        format!("{name} (#{id})")
+    } else {
+        name.to_owned()
+    }
+}
+
 fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
-    use crate::counter::{Request, Role};
+    use crate::counter::Role;
+    use crate::patch::State;
     let panel = &model.draft;
     if panel.phase != "ChampSelect" {
         return None;
@@ -621,11 +757,14 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
         .enemies
         .iter()
         .find(|(id, _)| *id == view.counter_enemy);
-    let name = enemy.map_or("Select opponent", |(_, name)| name.as_str());
+    let name = enemy.map_or_else(
+        || "Select opponent".to_owned(),
+        |(id, name)| counter_label(*id, name, &panel.enemies),
+    );
     ui.same_line();
     right_align(ui, 370.);
-    let counter_label = compact_label(ui, &format!("Counter {name}"), 112.);
-    if ui.button(format!("{counter_label}###counterOpen")) {
+    let button = compact_label(ui, &format!("Counter {name}"), 112.);
+    if ui.button(format!("{button}###counterOpen")) {
         ui.open_popup("Counter matchup");
     }
     if ui.is_item_hovered() {
@@ -647,8 +786,9 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
             ui.text_disabled("Waiting for locked enemy picks");
         }
         for (id, name) in &panel.enemies {
+            let label = counter_label(*id, name, &panel.enemies);
             if ui
-                .selectable_config(name)
+                .selectable_config(format!("{label}###opponent{id}"))
                 .selected(*id == view.counter_enemy)
                 .build()
             {
@@ -656,15 +796,47 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
                 ui.close_current_popup();
             }
         }
-        if !view.counter_error.is_empty() || !view.counter_availability_error.is_empty() {
+        if matches!(view.patch, State::Failed { .. }) {
+            ui.separator();
+            if ui.small_button("Retry patch") {
+                view.patch.retry();
+                ui.close_current_popup();
+            }
+        } else if view.can_retry_counter() {
             ui.separator();
             if ui.small_button("Retry") {
-                view.counter_attempted = None;
-                view.counter_pickable_needed = true;
-                view.counter_availability_error.clear();
+                view.retry_counter();
                 ui.close_current_popup();
             }
         }
+    }
+    if view.patch.version().is_none() {
+        view.clear_matchup();
+        ui.same_line();
+        match &view.patch {
+            State::Failed {
+                error, retry_at, ..
+            } => {
+                ui.text_colored(
+                    palette::STATUS_ERROR,
+                    if retry_at.is_some() {
+                        "Patch failed, retry due"
+                    } else {
+                        "Patch failed"
+                    },
+                );
+                if ui.is_item_hovered() {
+                    ui.tooltip_text(error);
+                }
+                ui.same_line();
+                if ui.small_button("Retry patch") {
+                    view.patch.retry();
+                }
+            }
+            State::Loading { .. } => ui.text_disabled("Loading patch..."),
+            _ => ui.text_disabled("Waiting for patch..."),
+        }
+        return None;
     }
     let role = view.counter_role.or(role);
     if let Some((enemy, name)) = panel
@@ -673,29 +845,14 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
         .find(|(id, _)| *id == view.counter_enemy)
         && let Some(role) = role
     {
-        match Request::new(
-            model.generation,
-            panel.game,
-            *enemy,
-            name,
-            role,
-            &model.patch,
-        ) {
-            Ok(request) if view.counter_attempted.as_ref() != Some(&request) => {
-                view.counter_result = None;
-                view.counter_error.clear();
-                view.counter_availability_error.clear();
-                view.counter_pending = Some(request.clone());
-                view.counter_request = Some(request.clone());
-                view.counter_attempted = Some(request);
-                view.counter_pickable_needed = true;
-            }
-            Err(error) => view.counter_error = error,
-            _ => {}
-        }
+        view.request_counter(model, *enemy, name, role);
+    } else {
+        view.clear_matchup();
     }
     ui.same_line();
-    if !view.counter_error.is_empty() || !view.counter_availability_error.is_empty() {
+    if let Some(problem) = view.counter_identity_error {
+        ui.text_colored(palette::STATUS_ERROR, problem);
+    } else if !view.counter_error.is_empty() || !view.counter_availability_error.is_empty() {
         ui.text_disabled("Counter unavailable (?)");
         if ui.is_item_hovered() {
             ui.tooltip_text(format!(
@@ -706,7 +863,7 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
     } else if view.counter_pending.is_some() {
         ui.text_disabled("Loading counters...");
     } else if let Some(result) = &view.counter_result {
-        if panel.pickable.is_none() {
+        if !view.availability_ready(panel) {
             ui.text_disabled("Checking available champions...");
         } else {
             let suggestions = result.recommendations(panel);
@@ -719,24 +876,30 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
                     ui.text_disabled("|");
                     ui.same_line();
                 }
-                let champion = panel
+                let name = panel
                     .champions
                     .iter()
                     .find(|(id, _)| *id == suggestion.champion)
-                    .map_or("Unknown", |(_, name)| name.as_str());
-                ui.text_colored(palette::WIN, compact_label(ui, champion, 68.));
+                    .map_or("", |(_, name)| name.as_str());
+                let champion = counter_label(suggestion.champion, name, &panel.champions);
+                ui.text_colored(palette::WIN, compact_label(ui, &champion, 68.));
                 if ui.is_item_hovered() {
                     ui.tooltip_text(format!("{champion}\n{:.1}% win rate, {:+.1} normalized matchup advantage\n{} games | {} | patch {} | {}\n{}", suggestion.win_rate, suggestion.advantage, suggestion.games, result.request.role.label(), result.request.patch, result.tier, result.source_url));
                 }
             }
         }
+    } else if panel.invalid_enemy {
+        ui.text_disabled("Invalid opponent ID");
     } else if role.is_none() {
         ui.text_disabled("Choose your role");
     } else {
         ui.text_disabled("Pick an opponent");
     }
-    view.counter_pickable_needed
-        .then_some(Job::CounterPickable(panel.game))
+    view.counter_pickable_needed.then_some(Job::CounterPickable(
+        panel.game,
+        view.session,
+        view.counter_attempt,
+    ))
 }
 
 fn report_review(ui: &Ui, model: &Model, view: &mut View, loading: bool) -> Option<Job> {
@@ -1300,8 +1463,8 @@ fn champion_distance(left: &str, right: &str) -> usize {
     let left: Vec<_> = left.chars().take(50).collect();
     let right: Vec<_> = right.chars().take(50).collect();
     let mut rows = [[0usize; 51]; 3];
-    for i in 0..=right.len() {
-        rows[0][i] = i;
+    for (i, cell) in rows[0][..=right.len()].iter_mut().enumerate() {
+        *cell = i;
     }
     for i in 1..=left.len() {
         rows[i % 3][0] = i;
@@ -1329,26 +1492,29 @@ pub struct View {
     pub clients: Vec<(u32, String)>,
     pub honor_status: String,
     pub postgame_status: String,
+    pub session: u64,
+    pub patch: crate::patch::State,
+    pub display_patch: String,
     pub counter_request: Option<crate::counter::Request>,
     pub counter_pending: Option<crate::counter::Request>,
     pub counter_result: Option<crate::counter::Results>,
     pub counter_error: String,
     pub counter_availability_error: String,
     pub counter_pickable_needed: bool,
+    pub counter_pickable_pending: bool,
+    pub counter_identity_error: Option<&'static str>,
+    counter_attempt: u64,
     counter_enemy: u64,
     counter_role: Option<crate::counter::Role>,
     counter_attempted: Option<crate::counter::Request>,
     report_selection: std::collections::HashSet<String>,
     report_game: u64,
     pub bench_status: String,
-    pub late_status: Option<(Option<u64>, crate::champ_select::Completion)>,
+    pub automation: crate::automation::Monitor,
     queue: u64,
-    bot_id: u64,
-    bots_requested: Option<std::time::Instant>,
+    pub bot_selection: BotSelection,
     modes_requested: bool,
     champion_pick_ui: [ChampionPicker; 2],
-    bot_level: usize,
-    bot_team: usize,
     set_selection: std::collections::HashSet<String>,
     rune_selection: std::collections::HashSet<u64>,
     delete_pending: Option<crate::builds::Action>,
@@ -1356,9 +1522,9 @@ pub struct View {
     builds_requested: bool,
     pub prefs: crate::preferences::Preferences,
     pub reset_window: bool,
-    pub capture_request: Option<bool>,
+    pub capture: crate::capture::State,
     pub local_status: String,
-    pub preferences_error: String,
+    pub saves: SaveState,
     pub client_request: Option<u32>,
     cleanup_pending: Option<bool>,
     install_initialized: bool,
@@ -1389,25 +1555,233 @@ pub struct View {
     detail_scrollbar: bool,
 }
 impl View {
+    pub fn reset_session(&mut self) {
+        self.ready.clear_session();
+        *self = Self {
+            session: self.session,
+            prefs: std::mem::take(&mut self.prefs),
+            capture: std::mem::take(&mut self.capture),
+            saves: std::mem::take(&mut self.saves),
+            local_status: std::mem::take(&mut self.local_status),
+            clients: std::mem::take(&mut self.clients),
+            ready: std::mem::take(&mut self.ready),
+            ..Self::default()
+        };
+    }
+
+    pub fn sync_patch(&mut self, previous: &Model, next: &Model) {
+        if crate::patch::context_changed(previous, next) {
+            self.reset_patch();
+        } else {
+            self.sync_draft(&previous.draft, &next.draft);
+        }
+    }
+
+    pub fn sync_draft(
+        &mut self,
+        previous: &crate::champ_select::Panel,
+        next: &crate::champ_select::Panel,
+    ) {
+        if previous.game != next.game || next.phase != "ChampSelect" {
+            self.bench_status.clear();
+            self.clear_counter();
+        } else if !next.active
+            || (self.counter_enemy != 0
+                && !next.enemies.iter().any(|(id, _)| *id == self.counter_enemy))
+        {
+            self.clear_counter();
+        } else if previous.local_actions != next.local_actions
+            || (self.counter_role.is_none() && previous.own_position != next.own_position)
+        {
+            self.clear_matchup();
+        }
+    }
+
+    pub fn reset_patch(&mut self) {
+        self.session += 1;
+        self.counter_attempt = 0;
+        self.patch = Default::default();
+        self.display_patch.clear();
+        self.clear_counter();
+    }
+
+    pub fn apply_display_patch(&mut self, session: u64, prefix: &str, version: String) {
+        if self.session == session && self.patch.version() == Some(prefix) {
+            self.display_patch = version;
+        }
+    }
+
+    fn request_counter(
+        &mut self,
+        model: &Model,
+        enemy: u64,
+        name: &str,
+        role: crate::counter::Role,
+    ) {
+        if !model.connected || model.draft.phase != "ChampSelect" {
+            self.clear_matchup();
+            return;
+        }
+        let Some(patch) = self.patch.version() else {
+            self.clear_matchup();
+            return;
+        };
+        if !self.locked_enemy(model, enemy) {
+            self.clear_matchup();
+            self.counter_identity_error = Some("Invalid opponent ID");
+            return;
+        }
+        let mut request = match crate::counter::Request::new(
+            model.generation,
+            model.draft.game,
+            enemy,
+            name,
+            role,
+            patch,
+        ) {
+            Ok(request) => request,
+            Err(error) => {
+                self.clear_matchup();
+                self.counter_identity_error = Some(error);
+                return;
+            }
+        };
+        request.attempt = self.counter_attempt;
+        if self.counter_attempted.as_ref() == Some(&request) {
+            return;
+        }
+        self.clear_matchup();
+        self.counter_attempt += 1;
+        request.attempt = self.counter_attempt;
+        self.counter_pending = Some(request.clone());
+        self.counter_request = Some(request.clone());
+        self.counter_attempted = Some(request);
+        self.counter_pickable_needed = true;
+    }
+
+    fn can_retry_counter(&self) -> bool {
+        self.patch.version().is_some()
+            && self.counter_identity_error.is_none()
+            && (!self.counter_error.is_empty() || !self.counter_availability_error.is_empty())
+    }
+
+    fn locked_enemy(&self, model: &Model, enemy: u64) -> bool {
+        enemy != 0
+            && self.counter_enemy == enemy
+            && model.draft.active
+            && model.draft.enemies.iter().any(|(id, _)| *id == enemy)
+    }
+
+    pub fn availability_ready(&self, draft: &crate::champ_select::Panel) -> bool {
+        self.counter_attempted.is_some()
+            && !self.counter_pickable_needed
+            && !self.counter_pickable_pending
+            && self.counter_availability_error.is_empty()
+            && draft.pickable.is_some()
+    }
+
+    fn retry_counter(&mut self) {
+        if self.can_retry_counter() {
+            if !self.counter_error.is_empty() {
+                self.counter_attempted = None;
+            }
+            self.counter_pickable_needed = true;
+            self.counter_availability_error.clear();
+        }
+    }
+
+    fn current_counter(
+        &self,
+        model: &Model,
+        session: u64,
+        request: &crate::counter::Request,
+    ) -> bool {
+        model.connected
+            && self.session == session
+            && model.generation == request.generation
+            && model.draft.game == request.game
+            && model.draft.phase == "ChampSelect"
+            && self.patch.version() == Some(&request.patch)
+            && self.counter_attempted.as_ref() == Some(request)
+            && self.locked_enemy(model, request.enemy)
+            && self.counter_role.is_none_or(|role| role == request.role)
+    }
+
+    pub fn finish_availability(
+        &mut self,
+        model: &Model,
+        session: u64,
+        attempt: u64,
+        message: String,
+    ) -> bool {
+        if !self.counter_pickable_pending
+            || !self.counter_attempted.as_ref().is_some_and(|request| {
+                request.attempt == attempt && self.current_counter(model, session, request)
+            })
+        {
+            return false;
+        }
+        self.counter_pickable_pending = false;
+        self.counter_availability_error = message;
+        true
+    }
+
+    pub fn finish_counter(
+        &mut self,
+        model: &Model,
+        session: u64,
+        request: crate::counter::Request,
+        result: Result<crate::counter::Results, String>,
+    ) -> bool {
+        if !self.current_counter(model, session, &request)
+            || self.counter_pending.as_ref() != Some(&request)
+            || result.as_ref().is_ok_and(|rows| rows.request != request)
+        {
+            return false;
+        }
+        self.counter_pending = None;
+        match result {
+            Ok(result) => {
+                self.counter_result = Some(result);
+                self.counter_error.clear();
+            }
+            Err(message) => {
+                self.counter_result = None;
+                self.counter_error = message;
+            }
+        }
+        true
+    }
+
+    pub fn select_counter(&mut self, enemy: u64, role: crate::counter::Role) {
+        self.counter_enemy = enemy;
+        self.counter_role = Some(role);
+    }
+
     pub fn preview_counter(
         &mut self,
         request: crate::counter::Request,
         result: crate::counter::Results,
     ) {
-        self.counter_enemy = request.enemy;
-        self.counter_role = Some(request.role);
+        self.select_counter(request.enemy, request.role);
         self.counter_attempted = Some(request);
         self.counter_result = Some(result);
     }
     pub fn clear_counter(&mut self) {
+        self.clear_matchup();
+        self.counter_enemy = 0;
+        self.counter_role = None;
+    }
+
+    fn clear_matchup(&mut self) {
         self.counter_request = None;
         self.counter_pending = None;
         self.counter_result = None;
         self.counter_error.clear();
         self.counter_availability_error.clear();
         self.counter_pickable_needed = false;
-        self.counter_enemy = 0;
-        self.counter_role = None;
+        self.counter_pickable_pending = false;
+        self.counter_identity_error = None;
         self.counter_attempted = None;
     }
     fn builds(&mut self, ui: &Ui, model: &Model) -> Option<Job> {
@@ -2141,16 +2515,55 @@ impl View {
         action.map(Job::Control)
     }
 
+    fn capture_warning(&self, ui: &Ui) {
+        if let Some(warning) = self.capture.warning() {
+            ui.text_colored(palette::STATUS_ERROR, warning);
+        }
+    }
+
+    fn capture_setting(&mut self, ui: &Ui) {
+        let preference = self.prefs.stream_proof;
+        let mut requested = preference;
+        if ui.checkbox("Windows capture preference", &mut requested) {
+            self.capture.pending = Some(requested);
+        }
+        if !preference && self.capture.may_need_removal() {
+            ui.same_line();
+            if ui.small_button("Request removal") {
+                self.capture.pending = Some(false);
+            }
+        }
+        {
+            let color = if self.capture.warning().is_some() {
+                palette::STATUS_ERROR
+            } else {
+                palette::STATUS
+            };
+            let _color = ui.push_style_color(StyleColor::Text, color);
+            ui.text_wrapped(self.capture.status(preference));
+        }
+        ui.text_wrapped("On asks Windows to exclude this window from supported captures. Recording is still possible.");
+    }
+
+    pub fn capture_fixture(&mut self, ui: &Ui) {
+        ui.window("Settings | Offline simulation")
+            .position([0., 0.], imgui::Condition::Always)
+            .size(ui.io().display_size, imgui::Condition::Always)
+            .flags(WindowFlags::NO_SAVED_SETTINGS | WindowFlags::NO_MOVE | WindowFlags::NO_RESIZE)
+            .build(|| {
+                ui.text("Simulated Windows responses. No system setting or preferences file is changed.");
+                ui.separator();
+                self.capture_warning(ui);
+                self.capture_setting(ui);
+            });
+    }
+
     fn settings(&mut self, ui: &Ui, model: &Model, loading: Option<&str>) -> Option<Job> {
         if ui.checkbox("Auto-rename", &mut self.prefs.auto_rename) {
             self.local_status = self.prefs.save().err().unwrap_or_default();
         }
         help(ui, "Automatically renames the program on launch.");
-        let mut stream = self.prefs.stream_proof;
-        if ui.checkbox("Stream proof", &mut stream) {
-            self.capture_request = Some(stream);
-        }
-        help(ui, "Hides the program in recordings and screenshots.");
+        self.capture_setting(ui);
         if ui.checkbox("Launch client without admin", &mut self.prefs.no_admin) {
             self.local_status = self.prefs.save().err().unwrap_or_default();
         }
@@ -2347,8 +2760,8 @@ impl View {
         model: &Model,
         loading: Option<&str>,
         error: &str,
-        display_patch: &str,
         prefer_stats: bool,
+        fixture_help: Option<&str>,
     ) -> Option<Job> {
         let mut action = None;
         self.game_visible = false;
@@ -2367,12 +2780,10 @@ impl View {
                 ui.text(format!(
                     "{} - {} | {}",
                     crate::APP_NAME,
-                    if !display_patch.is_empty() && model.connected {
-                        display_patch
-                    } else if model.patch.is_empty() {
-                        "-"
+                    if !self.display_patch.is_empty() && model.connected {
+                        self.display_patch.as_str()
                     } else {
-                        &model.patch
+                        self.patch.version().unwrap_or("-")
                     },
                     if model.connected {
                         format!("Connected to: {}", model.player.name)
@@ -2383,7 +2794,22 @@ impl View {
                 let [x, y] = ui.cursor_pos();
                 ui.set_cursor_pos([x, y - 2.]);
                 ui.separator();
-                status(ui, &self.preferences_error);
+                status(ui, &self.saves.error);
+                self.capture_warning(ui);
+                if let Some(help) = fixture_help {
+                    ui.text("Offline fixture | Game | Champ select");
+                    ui.separator();
+                    ui.text("Bottom lane");
+                    // Both isolated Counter fixtures seed a fixed pickable list.
+                    if let Some(Job::CounterPickable(_, session, attempt)) = counter_controls(ui, model, self) {
+                        self.counter_pickable_needed = false;
+                        self.counter_pickable_pending = true;
+                        self.finish_availability(model, session, attempt, String::new());
+                    }
+                    ui.separator();
+                    ui.text_disabled(help);
+                    return;
+                }
                 if let Some(_tabs) = ui.tab_bar("##tabs") {
                     if !model.connected {
                         if let Some(_tab) = ui.tab_item("Launch") {
@@ -2489,13 +2915,7 @@ impl View {
                             imgui::TabItemFlags::SET_SELECTED
                         };
                         if let Some(_tab) = ui.tab_item_with_flags("Stats", None, flags) {
-                            if let Some(label) = loading {
-                                ui.text_disabled(label);
-                            }
-                            status(ui, error);
-                            let _disabled =
-                                ui.begin_disabled(loading.is_some() || !model.connected);
-                            action = self.stats(ui, model);
+                            action = self.stats_page(ui, model, loading, error);
                         }
                         self.opened = true;
                         if let Some(_tab) = ui.tab_item("Misc") {
@@ -2520,7 +2940,19 @@ impl View {
             });
         action
     }
-    fn stats(&mut self, ui: &Ui, m: &Model) -> Option<Job> {
+
+    pub fn stats_page(
+        &mut self,
+        ui: &Ui,
+        m: &Model,
+        loading: Option<&str>,
+        error: &str,
+    ) -> Option<Job> {
+        if let Some(label) = loading {
+            ui.text_disabled(label);
+        }
+        status(ui, error);
+        let _disabled = ui.begin_disabled(loading.is_some() || !m.connected);
         let mut job = None;
         let style = ui.clone_style();
         let width = ui.window_size()[0] - style.window_padding[0] * 2.;
@@ -3067,6 +3499,394 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::counter::Role;
+    use crate::lcu::{Lcu, MockRequest};
+    use serde_json::json;
+    use std::{sync::mpsc, time::Instant};
+
+    #[test]
+    fn bot_selection_preserves_the_token_only_while_it_remains_supported() {
+        let mut bots = Bots::default();
+        let load = |bots: &mut Bots, levels| {
+            bots.load(1, &Default::default(), None, &mut |method, path, _| {
+                assert_eq!(method, reqwest::Method::GET);
+                Ok(match path {
+                    "/lol-lobby/v2/lobby" => {
+                        json!({"gameConfig":{"isCustom":true,"customLobbyName":"Fixture"}})
+                    }
+                    "/lol-gameflow/v1/gameflow-phase" => json!("Lobby"),
+                    "/lol-lobby/v2/lobby/custom/available-bots" => json!([
+                        {"id":1,"botDifficulties":["EASY","MEDIUM"]},
+                        {"id":2,"botDifficulties":levels},
+                        {"id":3,"botDifficulties":[]}
+                    ]),
+                    _ => panic!("unexpected bot read"),
+                })
+            })
+            .unwrap();
+        };
+        load(&mut bots, json!(["MEDIUM", "HARD"]));
+        let mut selection = BotSelection {
+            id: 1,
+            level: Some("MEDIUM"),
+            team: 1,
+            ..Default::default()
+        };
+        selection.reconcile(&bots);
+        selection.id = 2;
+        selection.reconcile(&bots);
+        assert_eq!(selection.level, Some("MEDIUM"));
+        load(&mut bots, json!(["HARD", "MEDIUM"]));
+        selection.reconcile(&bots);
+        assert_eq!(selection.level, Some("MEDIUM"));
+        load(&mut bots, json!(["HARD"]));
+        selection.reconcile(&bots);
+        assert_eq!(selection.level, None);
+        selection.level = Some("HARD");
+        selection.id = 1;
+        selection.reconcile(&bots);
+        assert_eq!(selection.level, None);
+        selection.id = 3;
+        assert!(selection.reconcile(&bots).unwrap().choices().is_empty());
+        assert!(selection.reconcile(&Bots::default()).is_none());
+        assert_eq!(
+            (selection.id, selection.level, selection.team),
+            (0, None, 1)
+        );
+    }
+
+    fn get(endpoint: &'static str, result: crate::lcu::Result<serde_json::Value>) -> MockRequest {
+        MockRequest {
+            method: reqwest::Method::GET,
+            endpoint,
+            body: None,
+            result,
+        }
+    }
+
+    fn matchup() -> (Model, View) {
+        let mut model = crate::fixture();
+        model.draft.phase = "ChampSelect".into();
+        model.draft.game = Some(42);
+        model.draft.active = true;
+        model.draft.enemies = vec![
+            (22, "Ashe".into()),
+            (11, "Maître Yi".into()),
+            (9999, "Ashe".into()),
+        ];
+        model.draft.pickable = Some(vec![51].into());
+        let mut view = View {
+            patch: crate::patch::State::Ready("16.24".into()),
+            ..Default::default()
+        };
+        view.select_counter(22, Role::Bottom);
+        (model, view)
+    }
+
+    #[test]
+    fn counter_uses_locked_ids_from_lcu_with_localized_or_missing_catalog_labels() {
+        for (catalog, expected) in [
+            (
+                json!([{"id":11,"name":"Maître Yi","alias":"../other"}]),
+                "Maître Yi",
+            ),
+            (json!([{"id":22,"name":"Ashe"}]), "#11"),
+        ] {
+            let mut client = Lcu::mocked([
+                get(
+                    "/lol-game-data/assets/v1/champion-summary.json",
+                    Ok(catalog),
+                ),
+                get("/lol-gameflow/v1/gameflow-phase", Ok(json!("ChampSelect"))),
+                get(
+                    "/lol-champ-select/v1/session",
+                    Ok(json!({
+                        "gameId":42,"theirTeam":[{"cellId":5,"championId":"11"}],
+                        "actions":[[{"actorCellId":5,"type":"pick","completed":true}]]
+                    })),
+                ),
+                get("/lol-champions/v1/owned-champions-minimal", Ok(json!([]))),
+                get(
+                    "/lol-champ-select/v1/pickable-champion-ids",
+                    Ok(json!([51, 15, 0])),
+                ),
+            ]);
+            let mut stats = stats::Service::default();
+            stats.reset(client.generation, true);
+            let panel = stats.refresh_draft(&mut client).unwrap();
+            assert_eq!(panel.enemies, [(11, expected.to_owned())]);
+            let (_, mut view) = matchup();
+            let (id, label) = &panel.enemies[0];
+            view.select_counter(*id, Role::Jungle);
+            view.request_counter(&stats.model, *id, label, Role::Jungle);
+            let r = view.counter_request.take().unwrap();
+            assert_eq!(
+                r.source_url(),
+                "https://lolalytics.com/lol/masteryi/counters/?lane=jungle&vslane=jungle&tier=all&patch=16.24"
+            );
+            stats
+                .run(
+                    &mut client,
+                    Job::CounterPickable(panel.game, view.session, r.attempt),
+                )
+                .unwrap();
+            assert_eq!(
+                stats.model.draft.pickable.as_deref(),
+                Some([51, 15].as_slice())
+            );
+            client.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn unsupported_counter_clears_work_without_retrying_patch_and_reselection_recovers_once() {
+        let (model, mut view) = matchup();
+        let session = view.session;
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        let old = view.counter_request.take().unwrap();
+        view.counter_pickable_pending = true;
+        view.select_counter(9999, Role::Bottom);
+        let (tx, rx) = mpsc::sync_channel(1);
+        for _ in 0..10 {
+            view.request_counter(&model, 9999, "Ashe", Role::Bottom);
+            view.retry_counter();
+            assert_eq!(view.counter_identity_error, Some("Unsupported champion ID"));
+            assert!(!view.can_retry_counter());
+            assert!(view.counter_request.is_none() && view.counter_pending.is_none());
+            assert!(view.counter_result.is_none() && !view.counter_pickable_needed);
+            assert!(!view.patch.poll(Instant::now(), &model, &tx));
+        }
+        assert!(rx.try_recv().is_err());
+        assert_eq!(view.patch.version(), Some("16.24"));
+        assert!(!view.finish_availability(&model, session, old.attempt, "obsolete".into()));
+        let late = crate::counter_fixture(&old);
+        assert!(!view.finish_counter(&model, session, old.clone(), Ok(late.clone())));
+        assert_eq!(view.counter_identity_error, Some("Unsupported champion ID"));
+        view.select_counter(22, Role::Bottom);
+        view.request_counter(&model, 22, "애쉬", Role::Bottom);
+        let next = view.counter_request.take().unwrap();
+        assert_ne!(old.attempt, next.attempt);
+        assert_eq!(next.source_url(), old.source_url());
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none() && view.counter_identity_error.is_none());
+        assert!(!view.finish_counter(&model, session, old, Err("late".into())));
+        assert!(!view.finish_counter(&model, session, next.clone(), Ok(late)));
+        let valid = crate::counter_fixture(&next);
+        assert!(view.finish_counter(&model, session, next, Ok(valid)));
+        assert_eq!(
+            view.counter_result.unwrap().recommendations(&model.draft)[0].champion,
+            51
+        );
+        assert_eq!(
+            counter_label(22, "Ashe", &model.draft.enemies),
+            "Ashe (#22)"
+        );
+        assert_eq!(counter_label(51, "##", &[]), "#51");
+    }
+
+    #[test]
+    fn counter_rejects_late_jobs_after_draft_action_patch_or_connection_changes() {
+        for change in [
+            "enemy",
+            "action",
+            "game",
+            "phase",
+            "inactive",
+            "patch",
+            "generation",
+            "role",
+        ] {
+            let (model, mut view) = matchup();
+            let session = view.session;
+            view.request_counter(&model, 22, "Ashe", Role::Bottom);
+            let old = view.counter_request.take().unwrap();
+            view.counter_pickable_pending = true;
+            let mut next = model.clone();
+            match change {
+                "enemy" => next.draft.enemies.clear(),
+                "action" => next.draft.local_actions[0] = Some(5),
+                "game" => next.draft.game = Some(43),
+                "phase" => next.draft.phase = "Lobby".into(),
+                "inactive" => next.draft.active = false,
+                "patch" => view.patch = crate::patch::State::Ready("16.25".into()),
+                "generation" => next.generation += 1,
+                "role" => view.select_counter(22, Role::Jungle),
+                _ => {}
+            }
+            view.sync_patch(&model, &next);
+            let result = crate::counter_fixture(&old);
+            assert!(
+                !view.finish_counter(&next, session, old.clone(), Ok(result)),
+                "{change}"
+            );
+            assert!(
+                !view.finish_availability(&next, session, old.attempt, "stale".into()),
+                "{change}"
+            );
+            assert!(view.counter_result.is_none() && view.counter_availability_error.is_empty());
+        }
+    }
+
+    #[test]
+    fn counter_retry_distinguishes_availability_from_provider_failure() {
+        let (model, mut view) = matchup();
+        view.counter_enemy = 0;
+        view.sync_draft(&model.draft, &model.draft);
+        assert_eq!(view.counter_role, Some(Role::Bottom));
+        view.select_counter(22, Role::Bottom);
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        let first = view.counter_request.take().unwrap();
+        let session = view.session;
+        view.counter_pickable_needed = false;
+        view.counter_pickable_pending = true;
+        assert!(view.finish_availability(&model, session, first.attempt, "failed".into()));
+        view.retry_counter();
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none() && view.counter_pickable_needed);
+        assert!(!view.availability_ready(&model.draft));
+        view.counter_pickable_needed = false;
+        view.counter_pickable_pending = true;
+        assert!(view.finish_availability(&model, session, first.attempt, String::new()));
+        assert!(view.availability_ready(&model.draft));
+        assert!(view.finish_counter(&model, session, first.clone(), Err("timeout".into())));
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none() && view.can_retry_counter());
+        view.retry_counter();
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        let second = view.counter_request.take().unwrap();
+        assert_ne!(first.attempt, second.attempt);
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none() && !view.can_retry_counter());
+    }
+
+    #[test]
+    fn counter_recovers_after_patch_timeout_without_reloading_player_or_statistics() {
+        let mut client = Lcu::mocked([
+            get(
+                "/lol-summoner/v1/current-summoner",
+                Ok(json!({"gameName":"Example","tagLine":"TEST","puuid":"first"})),
+            ),
+            get(
+                "/lol-patch/v1/game-version",
+                Err("Client request timed out".into()),
+            ),
+            get("/lol-patch/v1/game-version", Ok(json!("16.22.1"))),
+        ]);
+        let mut stats = stats::Service::default();
+        stats.reset(client.generation, true);
+        stats.identify(&mut client).unwrap();
+        stats.model.ranks.push("fixture rank".into());
+        stats.model.draft.phase = "ChampSelect".into();
+        stats.model.draft.game = Some(42);
+        stats.model.draft.active = true;
+        stats.model.draft.enemies = vec![(22, "Ashe".into())];
+        let model = &stats.model;
+        let mut view = View::default();
+        view.select_counter(22, Role::Bottom);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let now = Instant::now();
+        assert!(view.patch.poll(now, model, &tx));
+        let first = rx.try_recv().unwrap();
+        assert!(first.current(model));
+        let response = first.read(&mut client);
+        first.respond(response);
+        view.patch.poll(view.patch.deadline().unwrap(), model, &tx);
+        assert_eq!(model.player.name, "Example#TEST");
+        assert!(matches!(view.patch, crate::patch::State::Failed { .. }));
+        view.request_counter(model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none() && !view.counter_pickable_needed);
+        view.patch.poll(view.patch.deadline().unwrap(), model, &tx);
+        let retry = rx.try_recv().unwrap();
+        let response = retry.read(&mut client);
+        retry.respond(response);
+        view.patch.poll(view.patch.deadline().unwrap(), model, &tx);
+        assert_eq!(model.player.puuid, "first");
+        assert_eq!(model.ranks, ["fixture rank"]);
+        client.assert_mock_complete();
+        view.request_counter(model, 22, "Ashe", Role::Bottom);
+        let request = view.counter_request.take().unwrap();
+        assert_eq!(request.patch, "16.22");
+        assert!(view.counter_pickable_needed);
+        view.request_counter(model, 22, "Ashe", Role::Bottom);
+        assert!(view.counter_request.is_none());
+        let result = crate::counter_fixture(&request);
+        assert!(view.finish_counter(model, view.session, request, Ok(result)));
+        assert!(view.counter_result.is_some());
+    }
+
+    #[test]
+    fn patch_and_identity_can_finish_in_either_order() {
+        for patch_first in [false, true] {
+            let identity = "/lol-summoner/v1/current-summoner";
+            let mut steps = vec![
+                get(identity, Ok(json!({"gameName":"Example","puuid":"test"}))),
+                get("/lol-patch/v1/game-version", Ok(json!("16.22.1"))),
+            ];
+            if patch_first {
+                steps.reverse();
+                steps.insert(0, get(identity, Err("Not ready".into())));
+            }
+            let mut client = Lcu::mocked(steps);
+            let mut stats = stats::Service::default();
+            stats.reset(1, true);
+            let mut view = View::default();
+            let (tx, rx) = mpsc::sync_channel(1);
+            let now = Instant::now();
+            assert_eq!(stats.identify(&mut client).is_err(), patch_first);
+            view.patch.poll(now, &stats.model, &tx);
+            let query = rx.try_recv().unwrap();
+            let result = query.read(&mut client);
+            if patch_first {
+                let previous = stats.model.clone();
+                stats.identify(&mut client).unwrap();
+                view.sync_patch(&previous, &stats.model);
+            }
+            assert!(query.current(&stats.model));
+            query.respond(result);
+            view.patch
+                .poll(view.patch.deadline().unwrap(), &stats.model, &tx);
+            assert_eq!(view.patch.version(), Some("16.22"));
+            assert_eq!(stats.model.player.name, "Example");
+            client.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn same_patch_and_matchup_cannot_accept_another_players_late_results() {
+        let mut model = Model {
+            connected: true,
+            generation: 1,
+            ..Model::default()
+        };
+        model.draft.phase = "ChampSelect".into();
+        model.draft.game = Some(42);
+        model.draft.active = true;
+        model.draft.enemies = vec![(22, "Ashe".into())];
+        model.player.puuid = "one".into();
+        let mut view = View {
+            patch: crate::patch::State::Ready("16.22".into()),
+            ..View::default()
+        };
+        let old_session = view.session;
+        view.select_counter(22, Role::Bottom);
+        view.apply_display_patch(old_session, "16.22", "16.22.1".into());
+        view.request_counter(&model, 22, "Ashe", Role::Bottom);
+        let old_request = view.counter_request.take().unwrap();
+        let mut next = model.clone();
+        next.player.puuid = "two".into();
+        view.sync_patch(&model, &next);
+        assert!(view.display_patch.is_empty() && view.counter_pending.is_none());
+        view.patch = crate::patch::State::Ready("16.22".into());
+        view.select_counter(22, Role::Bottom);
+        view.request_counter(&next, 22, "Ashe", Role::Bottom);
+        view.apply_display_patch(old_session, "16.22", "16.22.1".into());
+        assert!(view.display_patch.is_empty());
+        let result = crate::counter_fixture(&old_request);
+        assert!(!view.finish_counter(&next, old_session, old_request.clone(), Ok(result)));
+        assert!(!view.finish_counter(&next, old_session, old_request.clone(), Err("Stale".into())));
+        assert!(view.counter_result.is_none() && view.counter_error.is_empty());
+        assert_eq!(view.counter_pending, Some(old_request));
+    }
 
     #[test]
     fn idle_misc_draw_does_not_submit_a_foreground_job() {

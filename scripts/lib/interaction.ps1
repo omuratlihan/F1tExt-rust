@@ -1,0 +1,361 @@
+function Assert-Idle {
+    if ([DesktopState]::LastInput() -ne $inputStamp) { throw 'BLOCKED unexpected desktop input' }
+}
+
+function Get-Trace {
+    $file = [IO.File]::Open("$root/stdout.log",'Open','Read','ReadWrite')
+    $reader = [IO.StreamReader]::new($file)
+    try {
+        $text = $reader.ReadToEnd()
+        $text.Substring(0,$text.LastIndexOf([char]10)+1) -split '\r?\n' | Where-Object { $_ }
+    }
+    finally { $reader.Dispose() }
+}
+
+function Confirm-FixtureWindow {
+    Assert-Idle
+    [uint32]$owner = 0
+    $thread = [FixtureWindow]::GetWindowThreadProcessId($hwnd,[ref]$owner)
+    if ($proc.HasExited -or !$thread -or $proc.Id -ne $owner -or ![FixtureWindow]::IsWindowVisible($hwnd)) {
+        throw 'BLOCKED lost fixture visibility or ownership'
+    }
+    if ($state.transition) { return }
+    $signature = "$([FixtureWindow]::IsIconic($hwnd)) $([FixtureWindow]::Size($hwnd)) " +
+        "$([DesktopState]::GetForegroundWindow()) " + [DesktopState]::Check($hwnd,$thread,0,0,$false)
+    if ($state.signature -and $state.signature -cne $signature) {
+        throw "BLOCKED unexpected window state. Was $($state.signature) now $signature"
+    }
+    $state.signature = $signature
+}
+
+function Complete-Transition([string]$size,[bool]$iconic=$false) {
+    $state.signature = ''
+    $state.transition = $false
+    Confirm-FixtureWindow
+    if ([FixtureWindow]::Size($hwnd) -cne $size -or [FixtureWindow]::IsIconic($hwnd) -ne $iconic) {
+        throw "BLOCKED expected $size iconic=$iconic, observed $($state.signature)"
+    }
+    Write-Step "stable $($state.signature)"
+}
+
+function Wait-Stable([int]$ms) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Confirm-FixtureWindow
+        Start-Sleep -Milliseconds ([math]::Clamp([int]($ms-$timer.ElapsedMilliseconds),1,100))
+    } while ($timer.ElapsedMilliseconds -lt $ms)
+    Confirm-FixtureWindow
+}
+
+function Send-FixtureMessage([int]$code,[int]$a=0,[long]$b=0) {
+    Confirm-FixtureWindow
+    if ($code -in 512,513,514) { Confirm-Point ($b -band 65535) ($b -shr 16) }
+    Write-Step "message $code w=$a l=$b"
+    if (![FixtureWindow]::PostMessageW($hwnd,$code,$a,$b)) { throw "Message failure $code" }
+}
+
+function Write-FixtureLog([string]$line) { Write-Step $line }
+
+function Confirm-FixtureExit {
+    if (!$proc.WaitForExit(8000)) { throw 'exit timeout' }
+    if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$tasks,3000)) { throw 'log timeout' }
+    Write-Step "exit=$($proc.ExitCode) stderr=$((Get-Item -LiteralPath "$root/stderr.log").Length)"
+    if ($proc.ExitCode -or (Get-Item -LiteralPath "$root/stderr.log").Length) { throw 'fixture exit or stderr' }
+    $state.exited = $true
+}
+
+function Set-WindowMinimized([bool]$min,[int]$cmd=6) {
+    Confirm-FixtureWindow
+    if ($min) { $state.normal = [FixtureWindow]::Size($hwnd) } else { $cmd=9 }
+    $state.transition = $true
+    if (![FixtureWindow]::ShowWindowAsync($hwnd,$cmd)) { throw "show $cmd" }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    while ([FixtureWindow]::IsIconic($hwnd) -ne $min) {
+        Start-Sleep -Milliseconds 25
+        if ($t.Elapsed.TotalSeconds -gt 6) { throw "minimize $min" }
+    }
+    # Let activation and restore messages settle before freezing the next observation.
+    Start-Sleep -Milliseconds 180
+    if ($min) { Complete-Transition '0x0' $true } else { Complete-Transition $state.normal }
+}
+
+function Set-Scale([int]$key) {
+    Confirm-FixtureWindow
+    $state.transition = $true
+    $start = @(Get-Trace).Count
+    Send-WindowKey $key
+    $scale = @('','1.0','1.25','1.5','2.0')[$key]
+    $null = Wait-Receipt $start ('^present after_resize_ms=.*framebuffer=\['+[regex]::Escape($scale)+', ')
+    Complete-Transition @('','765x560','956x700','1148x840','1530x1120')[$key]
+}
+
+function Resize-Preferences([int]$dx,[int]$dy,[string]$size) {
+    Confirm-FixtureWindow
+    $state.transition=$true
+    if (![FixtureWindow]::Resize($hwnd,$dx,$dy)) { throw 'resize' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ([FixtureWindow]::Size($hwnd) -ne $size) {
+        if ($timer.ElapsedMilliseconds -gt 1500) { throw "resize timeout $size" }
+        Start-Sleep -Milliseconds 10
+    }
+    Complete-Transition $size
+}
+
+function Set-FixtureClick([int]$x,[int]$y){
+  $pos=$y*65536+$x
+  Send-FixtureMessage 512 0 $pos
+  Start-Sleep -Milliseconds 180
+  Send-FixtureMessage 513 1 $pos
+  Start-Sleep -Milliseconds 125
+  Send-FixtureMessage 514 0 $pos
+  Start-Sleep -Milliseconds 350
+  Write-FixtureLog "WM_MOUSEMOVE/LBUTTONDOWN/UP $x,$y"
+}
+function Send-FixtureKey([int]$key,[int]$scan){
+  Send-FixtureMessage 256 $key ($scan*65536+1)
+  Start-Sleep -Milliseconds 130
+  Send-FixtureMessage 257 $key ($scan*65536+3221225473)
+  Start-Sleep -Milliseconds 350
+  Write-FixtureLog "WM_KEYDOWN/UP $key"
+}
+function Send-FixtureClose {
+  Send-FixtureMessage 16
+  Start-Sleep -Milliseconds 450
+  Write-FixtureLog "WM_CLOSE"
+}
+function Save-FixtureFrame([string]$name){
+  Confirm-FixtureWindow
+  $rect=[FixtureWindow+RECT]::new()
+  if(![FixtureWindow]::GetClientRect($hwnd,[ref]$rect)){throw 'rect'}
+  Write-FixtureLog "Client rect $($rect.right)x$($rect.bottom) native=$([FixtureWindow]::Size($hwnd))"
+  if($rect.right -lt 10 -or $rect.bottom -lt 10){throw "no client area"}
+  $img=[Drawing.Bitmap]::new([int]$rect.right,[int]$rect.bottom,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
+  $g=[Drawing.Graphics]::FromImage($img)
+  $dc=$g.GetHdc()
+  try{$ok=[FixtureWindow]::PrintWindow($hwnd,$dc,3)}finally{$g.ReleaseHdc($dc);$g.Dispose()}
+  try{
+   if(!$ok){throw 'PrintWindow failed'}
+   $img.Save("$root/$name.png",[Drawing.Imaging.ImageFormat]::Png)
+   Write-FixtureLog "$name.png $($img.Width)x$($img.Height) length=$((Get-Item -LiteralPath "$root/$name.png").Length)"
+  } finally {$img.Dispose()}
+}
+
+function Send-WindowKey([int]$n){
+ $scan=(0x3a+$n)*65536
+ Send-FixtureMessage 256 (111+$n) ($scan+1)
+ Send-FixtureMessage 257 (111+$n) ($scan+3221225473)
+}
+function Confirm-Original {
+  $actual=(Get-FileHash -LiteralPath $cfg).Hash
+  $bytes=[IO.File]::ReadAllBytes($cfg)
+  if($actual -ne $before -or ![Linq.Enumerable]::SequenceEqual[byte]($original,$bytes) -or [IO.File]::GetLastWriteTimeUtc($cfg) -ne $stamp){throw 'Original modified'}
+  Write-FixtureLog "Unchanged length=$($bytes.Length) sha256=$actual mtime=$($stamp.Ticks)"
+}
+function Write-Step([string]$message){
+ $line="{0:HH:mm:ss.fff} +{1}ms {2}" -f [datetime]::Now,$watch.ElapsedMilliseconds,$message
+ [IO.File]::AppendAllText("$root/actions.log",$line+[Environment]::NewLine)
+}
+function Confirm-Point([int]$x,[int]$y,[bool]$visible=$true){
+ Confirm-FixtureWindow
+ $size=[FixtureWindow]::Size($hwnd)
+ $w,$h=$size.Split('x')
+ if($visible -and ([FixtureWindow]::IsIconic($hwnd) -or ![FixtureWindow]::IsWindowVisible($hwnd) -or $x -lt 0 -or $y -lt 0 -or $x -ge [int]$w -or $y -ge [int]$h)){throw "INVALID size $size $x,$y"}
+ [uint32]$owner=0
+ $thread=[FixtureWindow]::GetWindowThreadProcessId($hwnd,[ref]$owner)
+ if($owner -ne $proc.Id){throw 'lost owner'}
+ $info=[DesktopState]::Check($hwnd,$thread,$x,$y,$visible)
+ Write-Step "size=$size local=$x,$y $info"
+}
+function Wait-Receipt([int]$from,[string]$pattern,[int]$timeout=4500){
+ $timer=[Diagnostics.Stopwatch]::StartNew()
+ $drained=$false
+ do{
+    Assert-Idle
+    $data=@(Get-Trace)
+    while($from -lt $data.Length){
+      $line=$data[$from];$from++
+      if($line -cmatch $pattern){Write-Step "receipt $line"; return $line}
+    }
+    if($drained){throw "early exit $($proc.ExitCode) before $pattern"}
+    if($proc.HasExited){
+      if(![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$tasks,3000)){throw 'drain timeout'}
+      $drained=$true
+      continue
+    }
+    Start-Sleep -Milliseconds 12
+ }while($timer.ElapsedMilliseconds -lt $timeout)
+ throw "timeout $pattern, observed $($data -join ' ')"
+}
+function Wait-Frame([int]$from,[string]$pattern=''){
+ $line=Wait-Receipt $from ("^frame=.*"+$pattern+'.*settle=0$')
+ return $line
+}
+function Save-Step([string]$name){
+ Confirm-Point 50 150 $false
+ $start=$watch.ElapsedMilliseconds
+ Save-FixtureFrame $name |Out-Null
+ Write-Step "PrintWindow(3) $name startMs=$start frame=$(@(@(Get-Trace) -cmatch '^frame=').Count)"
+}
+function Send-At([int]$msg,[int]$x,[int]$y,[int]$button=0){
+ Confirm-Point $x $y
+ Write-Step "post WM=$msg $x,$y button=$button"
+ Send-FixtureMessage $msg $button ($y*65536+$x)
+}
+function Move-Point([int]$x,[int]$y,[int]$held=0,[bool]$over=$true){
+ $start=@(Get-Trace).Count
+ Send-At 512 $x $y $held
+ $null=Wait-Receipt $start "^event=move .* x=$x y=$y$"
+ $logicalX=[math]::Floor($x/$scale)
+ $logicalY=[math]::Floor($y/$scale)
+ $frame=Wait-Frame $start " x=$logicalX y=$logicalY "
+ if($frame -notmatch " down=$([bool]$held) "){throw "uncommanded button $frame"}
+ if($over -and $frame -cnotmatch ' hover=true '){throw "unexpected target $frame"}
+}
+function Invoke-Press([int]$x,[int]$y,[switch]$Displaced,[switch]$Exit,[switch]$AfterModal){
+ # Explicitly move through a different pixel when returning to the same control.
+ Move-Point 204 190 0 $false
+ Move-Point $x $y
+ $start=@(Get-Trace).Count
+ Send-At 513 $x $y 1
+ $null=Wait-Receipt $start '^event=button .*down=true$'
+ $pressed=Wait-Frame $start ' down=true '
+ $pos=" x=$([math]::Floor($x/$scale)) y=$([math]::Floor($y/$scale)) "
+ if(!$pressed.Contains($pos) -or $pressed -cnotmatch 'hover=true active=true '){throw "not active at $pos $pressed"}
+ if($Displaced){Move-Point 229 191 1 $false}
+ $start=@(Get-Trace).Count
+ Send-At 514 $x $y
+ $release=Wait-Receipt $start '^event=button .*down=false$'
+ $from=[array]::IndexOf(@(Get-Trace),$release)+1
+ if(!$from){throw 'missing release event index'}
+ $result=Wait-Receipt $from '^frame=.* down=false '
+ if($Displaced){$pos=" x=$([math]::Floor(229/$scale)) y=$([math]::Floor(191/$scale)) "}
+ if(!$result.Contains($pos)){throw "release away from $pos $result"}
+ if($Exit){return}
+ $result=Wait-Frame $from ' down=false '
+ if($AfterModal -and $result -cnotmatch ' modal=false '){throw "still pending $result"}
+}
+function Send-Escape {
+ Confirm-Point 300 290
+ $start=@(Get-Trace).Count
+ Write-Step 'post WM_KEYDOWN Escape'
+ Send-FixtureMessage 256 27 65537
+ $null=Wait-Receipt $start '^event=escape .*down=true'
+ $null=Wait-Frame $start ' escape=true .*modal=false '
+ $start=@(Get-Trace).Count
+ Write-Step 'post WM_KEYUP Escape'
+ Send-FixtureMessage 257 27 3221291009
+ $null=Wait-Receipt $start '^event=escape .*down=false'
+ $null=Wait-Frame $start ' escape=false .*modal=false '
+}
+function Confirm-State([bool]$checked,[bool]$modal){
+ $line=@(@(Get-Trace) -cmatch '^frame=')[-1]
+ if($line -notmatch " checked=$checked modal=$modal due=false "){throw "semantic mismatch $line"}
+ Write-Step "verified checked=$checked modal=$modal"
+}
+function Measure-Box([string]$name,[bool]$expected,[switch]$Preference){
+ Save-Step $name
+ $im=[Drawing.Bitmap]::new("$root/$name.png")
+ try{
+  $x0=if($Preference){66}else{[int](590*$scale)}
+  $y0=if($Preference){82}else{[int](400*$scale)}
+  $x1=if($Preference){79}else{[int](604*$scale)}
+  $y1=if($Preference){96}else{[int](415*$scale)}
+  $bright=0
+  for($x=$x0;$x -lt $x1;$x++){for($y=$y0;$y -lt $y1;$y++){if($im.GetPixel($x,$y).GetBrightness() -gt 0.82){$bright++}}}
+  Write-Step "ROI $name [$x0,$y0..$x1,$y1) bright=$bright expected=$expected"
+  if(($bright -gt 4) -ne $expected){throw 'visible checkbox mismatch'}
+ }finally{$im.Dispose()}
+}
+function Set-LocationChecked([int]$y){
+ Confirm-FixtureWindow
+ $oldSize=[FixtureWindow]::Size($hwnd)
+ $state.transition=$true
+ if(![FixtureWindow]::SetWindowPos($hwnd,-1,15,$y,0,0,17)){throw 'move'}
+ $timer=[Diagnostics.Stopwatch]::StartNew()
+ do{
+  $r=[DesktopState+Rect]::new()
+  if(![DesktopState]::GetWindowRect($hwnd,[ref]$r)){throw 'rect'}
+  if($r.t -eq $y -and $r.l -eq 15){break}
+  if($timer.ElapsedMilliseconds -gt 1800){throw "unexpected position $($r.l),$($r.t)"}
+  Start-Sleep -Milliseconds 10
+ }while($true)
+ Complete-Transition $oldSize
+ Confirm-Point 25 150
+}
+
+function Confirm-OrderedInput {
+    $posted = foreach ($line in Get-Content -LiteralPath "$root/actions.log") {
+        if ($caseName -in 'dpi','discard','repair' -and $line -match 'post WM=512 (\d+,\d+) ') { "move $($Matches[1])" }
+        if ($line -match 'message 513 ') { 'button true' }
+        if ($line -match 'message 514 ') { 'button false' }
+        if ($line -match 'message 256 w=27 ') { 'escape true' }
+        if ($line -match 'message 257 w=27 ') { 'escape false' }
+    }
+    $actual = foreach ($line in Get-Trace) {
+        if ($caseName -in 'dpi','discard','repair' -and $line -cmatch '^event=move us=\d+ x=(\d+) y=(\d+)$') {
+            "move $($Matches[1]),$($Matches[2])"
+        }
+        if ($line -cmatch '^event=(button|escape) us=\d+ down=(true|false)$') { "$($Matches[1]) $($Matches[2])" }
+    }
+    if (($posted -join ',') -cne ($actual -join ',')) { throw "Unexpected input. posted $posted received $actual" }
+    Write-Step "Matched $(@($actual).Count) ordered button and Escape events"
+}
+
+function Invoke-Fixture([string]$caseName,[string[]]$mode,[string]$contents,[scriptblock]$actions) {
+    $root = New-OwnedDirectory "$ev/$driver/$caseName"
+    $child = New-FixtureEnvironment $root
+    $app = $child.APPDATA
+    $folder = New-OwnedDirectory "$app/F1tExt"
+    $cfg = "$folder/config.JSON"
+    $original = $Utf8.GetBytes($contents)
+    [IO.File]::WriteAllBytes($cfg,$original)
+    $stamp = [IO.File]::GetLastWriteTimeUtc($cfg)
+    $before = Get-Sha $cfg
+    $windowTest = $mode[0] -ceq '--window-test'
+    $prefs = $mode[0] -like '--preferences-test*'
+    $trace = $prefs -or ($windowTest -and $caseName -in 'dpi','pointer')
+    if ($trace) { $child.F1T_FIXTURE_TRACE='1' }
+    $renderer = if ($mode -like '*opengl*') { 'OpenGL' } else { 'Direct3D 11' }
+    $state = @{transition=$true; exited=$false}
+    Assert-Binary $core.artifact $exe
+    Invoke-CommandStep $caseName $exe $mode $root -Cwd $root -Environment $child -Seconds 90 -Interact {
+        do {
+            Assert-Idle
+            $proc.Refresh()
+            if ($proc.HasExited) { throw "Early exit $caseName $($proc.ExitCode)" }
+            $hwnd = $proc.MainWindowHandle
+            if ($hwnd -and $proc.MainWindowTitle -ceq 'F1tExt R' -and [FixtureWindow]::IsWindowVisible($hwnd)) { break }
+            if ($watch.Elapsed.TotalSeconds -gt 20) { throw 'BLOCKED owned visible fixture unavailable' }
+            Start-Sleep -Milliseconds 30
+        } while ($true)
+        Confirm-FixtureWindow
+        $null = Wait-Receipt 0 "^Renderer: $renderer$" 10000
+        $dpi = [FixtureWindow]::GetDpiForWindow($hwnd)
+        $dc = [FixtureWindow]::GetDC($hwnd)
+        try { $hz=[FixtureWindow]::GetDeviceCaps($dc,116) } finally { $null=[FixtureWindow]::ReleaseDC($hwnd,$dc) }
+        $cpuCount = [FixtureWindow]::GetActiveProcessorCount(65535)
+        Write-Step "PID=$($proc.Id) hwnd=$hwnd dpi=$dpi hz=$hz CPUs=$cpuCount sha256=$($core.artifact.sha256)"
+        if ($dpi -ne 120) { throw 'BLOCKED reviewed desktop profile needs native 125%' }
+        if ($windowTest) {
+            $null = Wait-Receipt 0 '^present after_resize_ms='
+            $size='956x700'
+        } else {
+            if ($prefs) { $null=Wait-Frame 0 'size=785x522 scale=1 ' }
+            if ($mode[0] -ceq '--patch-test') { $null=Wait-Receipt 0 '^Fixture rejected the first patch request$' }
+            Start-Sleep -Milliseconds 300
+            $size=if ($mode[0] -ceq '--bot-test') { '765x560' } else { '785x522' }
+        }
+        Complete-Transition $size
+        Set-LocationChecked 0
+        & $actions
+        if (!$state.exited) { throw "Missing exit check $caseName" }
+        if ($trace) { Confirm-OrderedInput }
+        if ($mode[0] -ceq '--patch-test') {
+            $patch = @(Get-Trace | Where-Object { $_ -cmatch '^Fixture ' })
+            if (($patch -join '|') -cne ('Fixture rejected the first patch request|Fixture delivered patch 16.22.1|' +
+                'Fixture Counter request for patch 16.22')) { throw "Unexpected patch actions $patch" }
+        }
+        if ($windowTest) { Confirm-Original }
+        Assert-Idle
+    }
+}

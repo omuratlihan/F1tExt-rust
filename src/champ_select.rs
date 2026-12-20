@@ -1,3 +1,4 @@
+use crate::automation::{Feedback, Line, Outcome, Scope, Turn};
 use crate::lcu::{Lcu, Result};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -93,9 +94,11 @@ pub struct Panel {
     pub local_champion: Option<String>,
     pub own_position: String,
     pub enemies: Vec<(u64, String)>,
+    pub invalid_enemy: bool,
     pub unavailable: Vec<u64>,
     pub pickable: Option<std::sync::Arc<[u64]>>,
     pub turn: String,
+    pub local_actions: [Option<u64>; 2],
     pub timer_phase: String,
     pub timer_sample: Option<TimerSample>,
     pub deadline: Option<Instant>,
@@ -196,15 +199,38 @@ fn panel(
         .filter(|action| action["type"] == "pick" && action["completed"] == true)
         .filter_map(|action| id(&action["actorCellId"]))
         .collect();
-    let enemies = list(&session["theirTeam"])
-        .iter()
-        .filter(|member| {
-            id(&member["cellId"]).is_some_and(|cell| locked_cells.contains(&cell))
-                || session["timer"]["phase"] == "FINALIZATION"
-        })
-        .filter_map(|member| id(&member["championId"]).filter(|id| *id > 0))
-        .map(|id| (id, name(id)))
-        .collect();
+    let mut enemies = Vec::new();
+    let mut invalid_enemy = false;
+    let mut cells = HashMap::new();
+    for member in list(&session["theirTeam"]).iter().filter(|member| {
+        id(&member["cellId"]).is_some_and(|cell| locked_cells.contains(&cell))
+            || session["timer"]["phase"] == "FINALIZATION"
+    }) {
+        let value = &member["championId"];
+        let champion = id(value).filter(|&n| {
+            n > 0
+                && value
+                    .as_str()
+                    .is_none_or(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if let Some(cell) = id(&member["cellId"])
+            && cells
+                .insert(cell, champion)
+                .is_some_and(|old| old != champion)
+        {
+            // Contradictory locked picks cannot identify a safe selection.
+            invalid_enemy = true;
+            enemies.clear();
+            break;
+        }
+        let Some(champion) = champion else {
+            invalid_enemy = true;
+            continue;
+        };
+        if !enemies.iter().any(|(other, _)| *other == champion) {
+            enemies.push((champion, name(champion)));
+        }
+    }
     let mut unavailable: Vec<_> = unavailable_champions(session).into_iter().collect();
     unavailable.sort_unstable();
     let selected_champion = |member: &Value| {
@@ -292,9 +318,12 @@ fn panel(
         local_champion,
         own_position,
         enemies,
+        invalid_enemy,
         unavailable,
         pickable: None,
         turn: turn.into(),
+        local_actions: ["pick", "ban"]
+            .map(|kind| local_action(session, kind).and_then(|a| id(&a["id"]))),
         timer_phase: label.into(),
         deadline: timer_sample
             .as_ref()
@@ -414,13 +443,17 @@ fn unavailable_champions(session: &Value) -> HashSet<u64> {
 }
 
 fn resolve_pick(lcu: &mut Lcu, generation: u64, session: &Value, selected: u64) -> Result<u64> {
-    use std::{collections::hash_map::RandomState, hash::BuildHasher};
     if selected != RANDOM_PICK {
         return Ok(selected);
     }
-    let unavailable = unavailable_champions(session);
     let pickable = lcu.get(generation, "/lol-champ-select/v1/pickable-champion-ids")?;
-    let candidates: Vec<_> = list(&pickable)
+    random_candidate(session, &pickable)
+}
+
+fn random_candidate(session: &Value, pickable: &Value) -> Result<u64> {
+    use std::{collections::hash_map::RandomState, hash::BuildHasher};
+    let unavailable = unavailable_champions(session);
+    let candidates: Vec<_> = list(pickable)
         .iter()
         .filter_map(id)
         .filter(|id| *id > 0 && !unavailable.contains(id))
@@ -453,11 +486,6 @@ impl Completion {
             }
             Err(error) => error.clone(),
         }
-    }
-
-    pub fn late_message(&self, champions: &[(u64, String)]) -> String {
-        let kind = if self.ban { "Ban late" } else { "Lock late" };
-        format!("{kind}: {}", self.message(champions))
     }
 }
 
@@ -513,33 +541,27 @@ pub struct BenchChoice {
     pub started: Instant,
 }
 
-pub fn try_bench(
-    lcu: &mut Lcu,
-    generation: u64,
-    session: &Value,
-    choice: BenchChoice,
-) -> Option<String> {
+pub fn try_bench(turn: &mut Turn, session: &Value, choice: BenchChoice) -> Option<String> {
     if id(&session["gameId"]) != choice.game {
         return Some("Champ select changed; bench swap cancelled".into());
     }
     let local = id(&session["localPlayerCellId"]);
     let already_taken = list(&session["myTeam"]).iter().any(|member| {
-        id(&member["cellId"]) == local && id(&member["championId"]) == Some(choice.champion)
+        local.is_some()
+            && id(&member["cellId"]) == local
+            && id(&member["championId"]) == Some(choice.champion)
     });
     if already_taken {
         return Some("Bench champion is yours".into());
     }
     if bench(session).any(|id| id == choice.champion) {
-        match lcu.request(
-            generation,
-            Method::POST,
-            &format!("{SESSION}/bench/swap/{}", choice.champion),
-            None,
-        ) {
-            Ok(_) => return Some("Bench swap sent".into()),
-            Err(error) if choice.game.is_none() => return Some(error),
-            Err(_) => {}
-        }
+        return turn
+            .write(
+                Method::POST,
+                &format!("{SESSION}/bench/swap/{}", choice.champion),
+                None,
+            )
+            .map(|receipt| format!("Bench swap {}", receipt.message()));
     } else if choice.game.is_none() {
         return Some("That champion is no longer on the bench".into());
     }
@@ -583,191 +605,267 @@ impl Config {
 #[derive(Default)]
 pub struct Automation {
     game: Option<u64>,
-    deadline: Option<(u64, u64, Instant)>,
-    completed: HashSet<u64>,
+    deadline: [Option<(u64, u64, Instant)>; 2],
+    attempts: HashMap<(usize, u64, u64), Selection>,
+    random: Option<RandomPick>,
     swap_seen: HashMap<(SwapKind, u64), Instant>,
-    swap_sent: HashSet<(SwapKind, u64)>,
-    retry_after: Option<Instant>,
+    swap_sent: HashMap<(SwapKind, u64), (&'static str, Outcome)>,
+    next_write: Option<Instant>,
     chat: ChatAutomation,
+}
+
+struct Selection {
+    champion: u64,
+    from_box: bool,
+    late: bool,
+    outcome: Outcome,
+}
+
+impl Selection {
+    fn line(&self, index: usize, action_id: u64) -> Line {
+        let label = match (index, self.late) {
+            (0, true) => "Lock late",
+            (0, false) => "Instalock",
+            (_, true) => "Ban late",
+            _ => "Auto ban",
+        };
+        Line {
+            label: label.into(),
+            action: Some((index, action_id)),
+            champion: Some((self.champion, self.from_box)),
+            outcome: self.outcome,
+        }
+    }
+}
+
+struct RandomPick {
+    key: (usize, u64, u64),
+    attempts: u8,
+    champion: Option<u64>,
+    due: Instant,
 }
 
 #[derive(Default)]
 struct ChatAutomation {
-    client: Option<Lcu>,
     conversation: Option<String>,
+    recheck: bool,
+    retired: std::collections::VecDeque<String>,
     started: Option<Instant>,
+    discovery_due: Option<Instant>,
     next: Option<Instant>,
-    notified: bool,
-    sent: i32,
+    side: Option<Outcome>,
+    // Each explicitly configured ordinal owns one receipt, including unknowns.
+    messages: Vec<Outcome>,
 }
 
 impl ChatAutomation {
-    fn tick(
-        &mut self,
-        lcu: &mut Lcu,
-        generation: u64,
-        session: &Value,
-        config: &Config,
-    ) -> Result<()> {
-        if (!config.side_notification || self.notified)
-            && (config.message.trim().is_empty() || self.sent >= config.message_count.clamp(1, 10))
+    fn tick(&mut self, session: &Value, config: &Config, turn: &mut Turn, feedback: &mut Feedback) {
+        let count = config.message_count.clamp(1, 10) as usize;
+        let chat = !config.message.trim().is_empty();
+        if config.side_notification
+            && let Some(status) = self.side
         {
-            return Ok(());
+            feedback.show("Side notice", status);
         }
-        let now = Instant::now();
-        let began = *self.started.get_or_insert(now);
-        if self.next.is_some_and(|time| now < time) {
-            return Ok(());
+        if chat {
+            for (index, &outcome) in self.messages.iter().enumerate() {
+                if outcome != Outcome::Acknowledged || index + 1 == self.messages.len() {
+                    feedback.show(format!("Chat #{}", index + 1), outcome);
+                }
+            }
         }
-        if self.conversation.is_none() {
+        if (!config.side_notification || self.side.is_some())
+            && (!chat || self.messages.len() >= count)
+        {
+            return;
+        }
+        let now = turn.now;
+        if self.conversation.is_none() || self.recheck {
+            let began = *self.started.get_or_insert(now);
             if now.duration_since(began) > Duration::from_secs(10) {
-                return Ok(());
+                feedback.show("Draft chat", Outcome::NotSent("conversation unavailable"));
+                return;
             }
-            self.next = Some(now + Duration::from_millis(750));
-            if self.client.is_none() {
-                self.client = Some(Lcu::riot()?);
+            feedback.show("Draft chat", Outcome::Waiting);
+            if !turn.used && self.discovery_due.is_none_or(|due| now >= due) {
+                turn.used = true;
+                self.discovery_due = Some(now + Duration::from_millis(750));
+                let found = turn
+                    .client
+                    .conversation()
+                    .filter(|cid| !self.retired.contains(cid));
+                if let Some(room) = found
+                    && self.conversation.as_ref().is_none_or(|cid| *cid == room)
+                {
+                    self.conversation = Some(room);
+                    self.recheck = false;
+                    let due =
+                        now + Duration::from_millis(config.message_delay.clamp(0, 10000) as u64);
+                    self.next = Some(self.next.map_or(due, |old| old.max(due)));
+                }
             }
-            let client = self.client.as_mut().ok_or("Riot Client unavailable")?;
-            if !client.refresh()? {
-                return Ok(());
-            }
-            let users = client.get(client.generation, "/chat/v5/participants")?;
-            self.conversation = list(&users["participants"])
-                .iter()
-                .filter_map(|user| user["cid"].as_str())
-                .find(|id| id.contains("champ-select"))
-                .map(str::to_owned);
-            if self.conversation.is_none() {
-                return Ok(());
-            }
-            self.next =
-                Some(now + Duration::from_millis(config.message_delay.clamp(0, 10000) as u64));
+            // Discovery can block. Re-read the draft before using the conversation.
+            return;
         }
-        let cid = self
-            .conversation
-            .as_deref()
-            .ok_or("Champion select chat unavailable")?;
+        if turn.used {
+            return;
+        }
+        let cid = self.conversation.as_deref().unwrap();
         let mut url = reqwest::Url::parse("https://localhost/lol-chat/v1/conversations")
-            .map_err(|_| "Invalid chat route")?;
+            .expect("constant chat URL");
         url.path_segments_mut()
-            .map_err(|_| "Invalid chat route")?
+            .expect("hierarchical URL")
             .extend([cid, "messages"]);
-        if config.side_notification && !self.notified {
+        if config.side_notification && self.side.is_none() {
             let local = id(&session["localPlayerCellId"]);
             let team = list(&session["myTeam"])
                 .iter()
-                .find(|row| id(&row["cellId"]) == local)
+                .find(|row| local.is_some() && id(&row["cellId"]) == local)
                 .and_then(|row| id(&row["team"]));
             let side = match team {
                 Some(1 | 100) => Some("Blue"),
                 Some(2 | 200) => Some("Red"),
                 _ => None,
             };
-            self.notified = true;
             if let Some(side) = side {
-                lcu.request(
-                    generation,
+                self.side = turn.write(
                     Method::POST,
                     url.path(),
                     Some(&json!({
                         "type":"celebration","body":format!("You are on the {side} Side")
                     })),
-                )?;
+                );
+                if let Some(outcome) = self.side {
+                    feedback.show("Side notice", outcome);
+                }
+                return;
             }
+            feedback.show("Side notice", Outcome::NotSent("side unavailable"));
         }
-        if !config.message.trim().is_empty()
-            && self.sent < config.message_count.clamp(1, 10)
+        if chat
+            && self.messages.len() < count
             && self.next.is_some_and(|time| now >= time)
-        {
-            self.next =
-                Some(now + Duration::from_millis(config.message_interval.clamp(250, 4000) as u64));
-            lcu.request(
-                generation,
+            && let Some(receipt) = turn.write(
                 Method::POST,
                 url.path(),
                 Some(&json!({"type":"chat","body":config.message})),
-            )?;
-            self.sent += 1;
+            )
+        {
+            self.messages.push(receipt);
+            feedback.show(format!("Chat #{}", self.messages.len()), receipt);
+            self.next =
+                Some(now + Duration::from_millis(config.message_interval.clamp(250, 4000) as u64));
         }
-        Ok(())
     }
 }
 
 impl Automation {
+    // Only previously observed room IDs survive a session change. Never reuse
+    // a stale participant list as the destination of a different draft.
+    pub fn reset_session(&mut self) {
+        let mut retired = std::mem::take(&mut self.chat.retired);
+        if let Some(cid) = self.chat.conversation.take() {
+            retired.push_front(cid);
+            retired.truncate(8);
+        }
+        *self = Self::default();
+        self.chat.retired = retired;
+    }
+
+    pub fn leave(&mut self) {
+        // Even before the first positive game ID, a phase bounce alone is
+        // insufficient to replay a local action. Only discard unsent work.
+        self.deadline = Default::default();
+        self.random = None;
+        self.swap_seen.clear();
+        self.chat.recheck = self.chat.conversation.is_some();
+        self.chat.started = None;
+    }
+
+    pub fn reconnect(&mut self) {
+        // A returning player may still be in the same draft. Preserve the
+        // dispatch guard without attributing an old reply to this session.
+        self.leave();
+        let blocked = Outcome::NotSent("already attempted before reconnect");
+        for selection in self.attempts.values_mut() {
+            selection.outcome = blocked;
+        }
+        for (_, receipt) in self.swap_sent.values_mut() {
+            *receipt = blocked;
+        }
+        self.chat.messages.fill(blocked);
+        if self.chat.side.is_some() {
+            self.chat.side = Some(blocked);
+        }
+    }
+
+    pub fn configure(&mut self, old: &Config, next: &Config, now: Instant) {
+        if old.swap_mode != next.swap_mode || old.swap_delay != next.swap_delay {
+            self.swap_seen.clear();
+        }
+        for i in 0..2 {
+            if old.immediate[i] != next.immediate[i]
+                || old.late[i] != next.late[i]
+                || old.chosen[i] != next.chosen[i]
+            {
+                self.deadline[i] = None;
+                if self.random.as_ref().is_some_and(|r| r.key.0 == i) {
+                    self.random = None;
+                }
+            }
+        }
+        if old.message != next.message
+            || old.message_delay != next.message_delay
+            || old.message_interval != next.message_interval
+            || old.side_notification != next.side_notification
+        {
+            self.chat.started = None;
+            let delay = next.message_delay.clamp(0, 10000);
+            let interval = if self.chat.messages.is_empty() {
+                0
+            } else {
+                next.message_interval.clamp(250, 4000)
+            };
+            let due = now + Duration::from_millis(delay.max(interval) as u64);
+            if self.chat.conversation.is_some() {
+                if next.message.trim().is_empty() && !next.side_notification {
+                    self.chat.recheck = true;
+                }
+                self.chat.next = Some(self.chat.next.map_or(due, |old| old.max(due)));
+            }
+        }
+    }
+
+    pub fn owns(&self, session: &Value) -> bool {
+        id(&session["localPlayerCellId"]).is_some()
+            && (self.game.is_none() || id(&session["gameId"]).is_some_and(|g| g != 0))
+    }
+
     pub fn tick(
         &mut self,
-        lcu: &mut Lcu,
-        generation: u64,
         session: &Value,
         config: &Config,
-        mut report_late: impl FnMut(Option<u64>, Completion),
-    ) -> Result<()> {
-        let game = id(&session["gameId"]);
-        if game != self.game {
-            *self = Self {
-                game,
-                ..Self::default()
-            };
+        turn: &mut Turn,
+        feedback: &mut Feedback,
+    ) {
+        if !self.owns(session) {
+            feedback.problem = Some("Draft identity unavailable. Automation paused.");
+            return;
         }
-        let now = Instant::now();
-        if self.retry_after.is_some_and(|deadline| now < deadline) {
-            return Ok(());
+        // A temporarily missing game ID is not evidence of a new draft.
+        if let Some(game) = id(&session["gameId"]).filter(|id| *id != 0) {
+            if self.game.is_some_and(|old| old != game) {
+                self.reset_session();
+            }
+            self.game = Some(game);
         }
+        feedback.scope = Scope::Draft(self.game);
+        let now = turn.now;
+        let cooling = self.next_write.is_some_and(|due| now < due);
+        turn.used |= cooling;
+        let busy = turn.used;
         for (index, kind) in ["pick", "ban"].into_iter().enumerate() {
-            let Some(action) = local_action(session, kind) else {
-                continue;
-            };
-            let Some(action_id) = id(&action["id"]) else {
-                continue;
-            };
-            if self.completed.contains(&action_id) {
-                continue;
-            }
-            let late = if config.late[index] {
-                if let Some(ms) = timer_remaining(&session["timer"]) {
-                    if !self
-                        .deadline
-                        .is_some_and(|(id, snapshot, _)| id == action_id && snapshot == ms)
-                    {
-                        self.deadline = now
-                            .checked_add(Duration::from_millis(ms))
-                            .map(|deadline| (action_id, ms, deadline));
-                    }
-                    self.deadline.is_some_and(|(_, _, deadline)| {
-                        deadline.saturating_duration_since(now)
-                            <= Duration::from_secs(config.late_seconds.clamp(1, 25) as u64)
-                    })
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if late || config.immediate[index] && !config.late[index] && config.chosen[index] > 0 {
-                self.retry_after = Some(now + Duration::from_millis(600));
-                let result = complete(
-                    lcu,
-                    generation,
-                    session,
-                    action,
-                    index == 1,
-                    config.chosen[index],
-                );
-                if result.is_ok() {
-                    self.completed.insert(action_id);
-                }
-                if late {
-                    report_late(
-                        game,
-                        Completion {
-                            ban: index == 1,
-                            result,
-                        },
-                    );
-                } else {
-                    result?;
-                }
-            }
+            self.selection(session, config, index, kind, turn, feedback);
         }
         if config.swap_mode != 0 {
             let verb = if config.swap_mode == 2 {
@@ -782,31 +880,153 @@ impl Automation {
                     .filter(|slot| slot["state"] == "RECEIVED")
                 {
                     let Some(swap) = id(&slot["id"]) else {
+                        feedback.show(kind.label(), Outcome::NotSent("missing swap ID"));
                         continue;
                     };
                     let key = (kind, swap);
                     current.insert(key);
                     let seen = *self.swap_seen.entry(key).or_insert(now);
-                    if !self.swap_sent.contains(&key)
+                    if !self.swap_sent.contains_key(&key)
                         && now.duration_since(seen)
                             >= Duration::from_millis(config.swap_delay.clamp(0, 10000) as u64)
-                    {
-                        self.retry_after = Some(now + Duration::from_millis(600));
-                        lcu.request(
-                            generation,
+                        && let Some(receipt) = turn.write(
                             Method::POST,
                             &format!("{SESSION}/{}/{swap}/{verb}", kind.route()),
                             None,
-                        )?;
-                        self.swap_sent.insert(key);
+                        )
+                    {
+                        self.swap_sent.insert(key, (verb, receipt));
+                    }
+                    if let Some(&(sent, receipt)) = self.swap_sent.get(&key) {
+                        feedback.show(format!("{} swap #{swap} {sent}", kind.label()), receipt);
                     }
                 }
             }
             self.swap_seen.retain(|key, _| current.contains(key));
-            self.swap_sent.retain(|key| current.contains(key));
+        } else {
+            self.swap_seen.clear();
         }
-        self.chat.tick(lcu, generation, session, config)?;
-        Ok(())
+        if !busy && turn.used {
+            self.next_write = Some(now + Duration::from_millis(600));
+        }
+        self.chat.tick(session, config, turn, feedback);
+    }
+
+    fn selection(
+        &mut self,
+        session: &Value,
+        config: &Config,
+        index: usize,
+        kind: &str,
+        turn: &mut Turn,
+        feedback: &mut Feedback,
+    ) {
+        let late = config.late[index];
+        let fallback = config.chosen[index];
+        if !late && (!config.immediate[index] || fallback == 0) {
+            self.deadline[index] = None;
+            return;
+        }
+        let Some(cell) = id(&session["localPlayerCellId"]) else {
+            feedback.show(kind, Outcome::NotSent("player cell unavailable"));
+            return;
+        };
+        let active = local_action(session, kind);
+        // Only the latest local action of this kind can own the displayed result.
+        let completed = list(&session["actions"]).iter().flat_map(list).rfind(|a| {
+            id(&a["actorCellId"]) == Some(cell) && a["type"] == kind && a["completed"] == true
+        });
+        let Some(action) = active.or(completed) else {
+            return;
+        };
+        let Some(action_id) = id(&action["id"]) else {
+            feedback.show(kind, Outcome::NotSent("missing action ID"));
+            return;
+        };
+        let key = (index, cell, action_id);
+        if let Some(previous) = self.attempts.get_mut(&key) {
+            if action["completed"] == true {
+                if id(&action["championId"]) != Some(previous.champion) {
+                    return;
+                }
+                previous.outcome = Outcome::Confirmed;
+            }
+            feedback.lines.push(previous.line(index, action_id));
+            return;
+        }
+        if active.is_none() {
+            return;
+        }
+        let now = turn.now;
+        if late {
+            let Some(ms) = timer_remaining(&session["timer"]) else {
+                feedback.show(kind, Outcome::NotSent("no finite countdown"));
+                return;
+            };
+            let deadline = &mut self.deadline[index];
+            if !deadline.is_some_and(|(old, sample, _)| old == action_id && sample == ms) {
+                *deadline = now
+                    .checked_add(Duration::from_millis(ms))
+                    .map(|time| (action_id, ms, time));
+            }
+            if !deadline.is_some_and(|(_, _, time)| {
+                time.saturating_duration_since(now)
+                    <= Duration::from_secs(config.late_seconds.clamp(1, 25) as u64)
+            }) {
+                return;
+            }
+        }
+        let hover = hovered_champion(session, action, index == 1);
+        let mut champion = hover.unwrap_or(fallback);
+        if champion == RANDOM_PICK {
+            if self.random.as_ref().is_none_or(|r| r.key != key) {
+                self.random = Some(RandomPick {
+                    key,
+                    attempts: 0,
+                    champion: None,
+                    due: now,
+                });
+            }
+            let random = self.random.as_mut().unwrap();
+            if let Some(id) = random
+                .champion
+                .filter(|id| !unavailable_champions(session).contains(id))
+            {
+                champion = id;
+            } else {
+                if random.attempts != 0 {
+                    feedback.show(kind, Outcome::NotSent("random choice unavailable"));
+                }
+                if !turn.used && random.attempts < 3 && now >= random.due {
+                    turn.used = true;
+                    random.attempts += 1;
+                    random.due = now + Duration::from_millis(600);
+                    random.champion = turn
+                        .client
+                        .pickable()
+                        .and_then(|v| random_candidate(session, &v).ok());
+                }
+                return;
+            }
+        }
+        if champion == 0 {
+            feedback.show(kind, Outcome::NotSent("hover or select a champion"));
+            return;
+        }
+        if let Some(outcome) = turn.write(
+            Method::PATCH,
+            &format!("{SESSION}/actions/{action_id}"),
+            Some(&json!({"completed":true,"championId":champion})),
+        ) {
+            let selection = Selection {
+                champion,
+                from_box: hover.is_none(),
+                late,
+                outcome,
+            };
+            feedback.lines.push(selection.line(index, action_id));
+            self.attempts.insert(key, selection);
+        }
     }
 }
 
@@ -1144,6 +1364,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn counter_rejects_ambiguous_locked_cells_and_malformed_champion_ids() {
+        for id in [
+            json!(0),
+            json!("+22"),
+            json!("22/51"),
+            json!(null),
+            json!(22.5),
+        ] {
+            let draft = panel(
+                &json!({"timer":{"phase":"FINALIZATION"},
+                "theirTeam":[{"cellId":5,"championId":id}]}),
+                |_| unreachable!(),
+                |_| None,
+            );
+            assert!(draft.invalid_enemy && draft.enemies.is_empty());
+        }
+        let mut session = json!({"timer":{"phase":"FINALIZATION"},"theirTeam":[
+            {"cellId":5,"championId":"22"},{"cellId":5,"championId":51}]});
+        let read = |s: &Value| panel(s, |_| "same".to_owned(), |_| None);
+        let conflict = read(&session);
+        assert!(conflict.invalid_enemy && conflict.enemies.is_empty());
+        session["theirTeam"][1]["championId"] = json!(null);
+        assert!(read(&session).enemies.is_empty());
+        session["theirTeam"][1]["championId"] = json!(51);
+        session["theirTeam"][1]["cellId"] = json!(6);
+        assert_eq!(
+            read(&session).enemies,
+            [(22, "same".into()), (51, "same".into())]
+        );
+    }
+
+    #[test]
     fn counter_context_contains_own_role_and_only_locked_visible_enemy_champions() {
         let session = json!({
             "gameId":42,
@@ -1278,45 +1530,47 @@ mod tests {
 
     #[test]
     fn automated_pick_prefers_client_hover_and_late_feedback_reports_the_source() {
-        use crate::lcu::MockRequest;
+        use crate::automation_fixture::Script;
         let session = json!({
-            "gameId":123,
-            "localPlayerCellId":1,
+            "gameId":123,"localPlayerCellId":1,
             "actions":[[{"actorCellId":1,"id":5,"type":"pick","completed":false,"isInProgress":true,"championId":103}]],
             "timer":{"phase":"BAN_PICK","adjustedTimeLeftInPhase":2000}
         });
-        let mut lcu = Lcu::mocked((0..2).map(|_| MockRequest {
-            method: Method::PATCH,
-            endpoint: "/lol-champ-select/v1/session/actions/5",
-            body: Some(json!({"completed":true,"championId":103})),
-            result: Ok(Value::Null),
-        }));
-        let mut config = Config {
-            chosen: [22, 0],
-            immediate: [true, false],
-            ..Config::default()
-        };
-        Automation::default()
-            .tick(&mut lcu, 1, &session, &config, |_, _| {
-                panic!("unexpected late result")
-            })
-            .unwrap();
-        config.immediate = [false; 2];
-        config.late = [true, false];
-        let mut message = None;
-        Automation::default()
-            .tick(&mut lcu, 1, &session, &config, |game, outcome| {
-                assert_eq!(game, Some(123));
-                message = Some(outcome.late_message(&[(103, "Ahri".into())]));
-            })
-            .unwrap();
-        assert_eq!(
-            message.as_deref(),
-            Some("Lock late: Picked Ahri (from client hover)")
-        );
-        lcu.assert_mock_complete();
+        let mut script = Script::with([Outcome::Acknowledged; 2]);
+        for late in [false, true] {
+            let config = Config {
+                chosen: [22, 0],
+                immediate: [!late, false],
+                late: [late, false],
+                ..Config::default()
+            };
+            let mut draft = Automation::default();
+            let now = Instant::now();
+            let mut feedback = Feedback::default();
+            for _ in 0..2 {
+                feedback = Feedback::default();
+                draft.tick(
+                    &session,
+                    &config,
+                    &mut Turn::new(now, &mut script),
+                    &mut feedback,
+                );
+            }
+            assert!(matches!(feedback.scope, Scope::Draft(Some(123))));
+            assert_eq!(feedback.lines.len(), 1);
+            let label = if late { "Lock late" } else { "Instalock" };
+            assert_eq!(
+                feedback.lines[0].text(&[(103, "Ahri".into())]),
+                format!("{label} Ahri (from client hover) - request acknowledged")
+            );
+        }
+        assert_eq!(script.writes.len(), 2);
+        for (method, endpoint, body) in script.writes {
+            assert_eq!(method, Method::PATCH);
+            assert_eq!(endpoint, "/lol-champ-select/v1/session/actions/5");
+            assert_eq!(body, Some(json!({"completed":true,"championId":103})));
+        }
     }
-
     #[test]
     fn scout_marks_hidden_players_without_looking_up_their_puuid() {
         use crate::lcu::MockRequest;
@@ -1519,36 +1773,38 @@ mod tests {
 
     #[test]
     fn bench_retry_rejects_a_new_champion_select() {
-        use crate::lcu::MockRequest;
+        let now = Instant::now();
         let choice = BenchChoice {
             game: Some(1),
             champion: 22,
-            started: Instant::now(),
+            started: now,
         };
-        let mut lcu = Lcu::mocked([MockRequest {
-            method: Method::POST,
-            endpoint: "/lol-champ-select/v1/session/bench/swap/22",
-            body: None,
-            result: Err("Client returned HTTP 409".into()),
-        }]);
-        assert!(
-            try_bench(
-                &mut lcu,
-                1,
-                &json!({"gameId":1,"benchChampions":[22]}),
-                choice
-            )
-            .is_none()
+        let mut client = crate::automation_fixture::Script::with([Outcome::http(409)]);
+        let status = try_bench(
+            &mut Turn::new(now, &mut client),
+            &json!({"gameId":1,"benchChampions":[22]}),
+            choice,
         );
-        assert!(
-            try_bench(
-                &mut lcu,
-                1,
-                &json!({"gameId":2,"benchChampions":[22]}),
-                choice
-            )
-            .is_some()
+        assert_eq!(
+            status.as_deref(),
+            Some("Bench swap outcome unknown (HTTP 409)")
         );
-        lcu.assert_mock_complete();
+        let next = try_bench(
+            &mut Turn::new(now, &mut client),
+            &json!({"gameId":2,"benchChampions":[22]}),
+            choice,
+        );
+        assert_eq!(
+            next.as_deref(),
+            Some("Champ select changed; bench swap cancelled")
+        );
+        assert_eq!(
+            client.writes,
+            [(
+                Method::POST,
+                "/lol-champ-select/v1/session/bench/swap/22".into(),
+                None
+            )]
+        );
     }
 }

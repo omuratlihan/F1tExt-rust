@@ -6,10 +6,83 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 
 pub const DEFAULT_WINDOW: [u32; 2] = [785, 522];
 pub const MIN_WINDOW: [u32; 2] = [765, 500];
+
+#[derive(Clone, Copy)]
+pub enum CloseAction {
+    Request,
+    Retry,
+    Cancel,
+    Discard,
+}
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Editing,
+    AwaitingDecision,
+    Exiting,
+}
+
+#[derive(Default)]
+pub struct SaveState {
+    phase: Phase,
+    due: Option<Instant>,
+    pub error: String,
+}
+
+impl SaveState {
+    pub fn pending(&self) -> bool {
+        matches!(self.phase, Phase::AwaitingDecision)
+    }
+
+    pub fn exiting(&self) -> bool {
+        matches!(self.phase, Phase::Exiting)
+    }
+
+    pub fn schedule(&mut self, now: Instant) {
+        if matches!(self.phase, Phase::Editing) {
+            self.due = Some(now + Duration::from_millis(500));
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.due
+    }
+
+    pub fn autosave(&mut self, now: Instant, save: impl FnOnce() -> Result<(), String>) -> bool {
+        if self.due.is_none_or(|due| now < due) {
+            return false;
+        }
+        self.due = None;
+        self.error = save().err().unwrap_or_default();
+        true
+    }
+
+    pub fn close(&mut self, action: CloseAction, save: impl FnOnce() -> Result<(), String>) {
+        use CloseAction::*;
+        match (&self.phase, action) {
+            (Phase::Editing, Request) | (Phase::AwaitingDecision, Retry) => {
+                // The close attempt supersedes any outstanding debounced save, even on Cancel.
+                self.due = None;
+                self.phase = match save() {
+                    Ok(()) => Phase::Exiting,
+                    Err(error) => {
+                        self.error = error;
+                        Phase::AwaitingDecision
+                    }
+                };
+            }
+            (Phase::AwaitingDecision, Cancel) => self.phase = Phase::Editing,
+            (Phase::AwaitingDecision, Discard) => self.phase = Phase::Exiting,
+            _ => {}
+        }
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
@@ -439,15 +512,10 @@ mod tests {
         assert_eq!(switched.delay_ms, 600);
     }
 
-    struct ConfigFolder(PathBuf);
+    struct ConfigFolder(crate::test_dir::TestDir);
     impl ConfigFolder {
         fn new() -> Self {
-            let unique = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root =
-                std::env::temp_dir().join(format!("f1t-config-{}-{unique}", std::process::id()));
+            let root = crate::test_dir::TestDir::new();
             fs::create_dir_all(root.join("F1tExt")).unwrap();
             fs::create_dir_all(root.join("F1tRust")).unwrap();
             Self(root)
@@ -456,10 +524,152 @@ mod tests {
             self.0.join("F1tExt/config.JSON")
         }
     }
-    impl Drop for ConfigFolder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+
+    #[test]
+    fn capture_preference_round_trips_without_runtime_evidence() {
+        use crate::capture::{Outcome, State};
+        let folder = ConfigFolder::new();
+        let path = folder.path();
+        fs::write(
+            folder.0.join("F1tRust/config.json"),
+            br#"{"stream_proof":true}"#,
+        )
+        .unwrap();
+        fs::write(&path, br#"{"future":{"keep":true}}"#).unwrap();
+        let mut prefs = Preferences::load_from(&path).unwrap();
+        assert!(prefs.stream_proof);
+        let mut capture = State::startup(prefs.stream_proof, |_| Outcome::Windows {
+            set: Err(5),
+            read: Err(87),
+        });
+        assert!(capture.warning().is_some());
+        assert_eq!(fs::read(&path).unwrap(), br#"{"future":{"keep":true}}"#);
+        prefs.save_to(&path).unwrap();
+        let mut expected = read_config(&path).unwrap();
+        assert_eq!(expected["streamProof"], true);
+        assert_eq!(expected["future"]["keep"], true);
+        let removed = Outcome::Windows {
+            set: Ok(()),
+            read: Err(87),
+        };
+        assert!(capture.change(&mut prefs.stream_proof, false, removed));
+        prefs.save_to(&path).unwrap();
+        expected["streamProof"] = json!(false);
+        assert_eq!(read_config(&path).unwrap(), expected);
+        assert!(!Preferences::load_from(&path).unwrap().stream_proof);
+        assert!(!capture.change(&mut prefs.stream_proof, true, Outcome::NoWindow));
+        prefs.save_to(&path).unwrap();
+        assert_eq!(read_config(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn first_close_saves_once_and_ignores_queued_events() {
+        let folder = ConfigFolder::new();
+        let path = folder.path();
+        let mut prefs = Preferences::load_from(&path).unwrap();
+        prefs.no_admin = true;
+        let mut saves = SaveState::default();
+        let now = Instant::now();
+        saves.schedule(now);
+        saves.close(CloseAction::Request, || prefs.save_to(&path));
+        assert!(saves.exiting());
+        assert!(Preferences::load_from(&path).unwrap().no_admin);
+        saves.close(CloseAction::Request, || panic!("duplicate close save"));
+        saves.schedule(now);
+        assert!(saves.deadline().is_none());
+        assert!(!saves.autosave(now + Duration::from_secs(1), || panic!("late save")));
+    }
+
+    #[test]
+    fn cancel_after_session_refresh_keeps_edits_and_drops_stale_saves() {
+        let mut view = crate::ui::View::default();
+        view.prefs.set_locale("tr_TR");
+        view.ready.enabled = true;
+        view.ready.session_generation = 42;
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        view.saves.schedule(now);
+        view.saves
+            .close(CloseAction::Request, || Err("locked".into()));
+        assert!(view.saves.pending() && !view.saves.exiting());
+        view.reset_session();
+        assert_eq!(view.ready.session_generation, 0);
+        assert!(view.saves.pending());
+        view.saves
+            .close(CloseAction::Request, || panic!("implicit retry"));
+        view.saves.schedule(now);
+        assert!(view.saves.deadline().is_none());
+        assert!(!view.saves.autosave(later, || panic!("save behind dialog")));
+        view.saves
+            .close(CloseAction::Cancel, || panic!("save on cancel"));
+        assert!(!view.saves.pending() && !view.saves.exiting());
+        assert!(view.ready.enabled);
+        assert_eq!(view.prefs.locale, "tr_TR");
+        assert_eq!(view.saves.error, "locked");
+        assert!(!view.saves.autosave(later, || panic!("stale timer")));
+        view.saves.schedule(later);
+        let due = later + Duration::from_millis(500);
+        assert!(!view.saves.autosave(later, || panic!("too early")));
+        assert!(view.saves.autosave(due, || Ok(())));
+        assert!(view.saves.error.is_empty());
+        view.saves.close(CloseAction::Request, || Ok(()));
+        assert!(view.saves.exiting());
+    }
+
+    #[test]
+    fn discard_after_failed_retry_preserves_invalid_settings() {
+        let folder = ConfigFolder::new();
+        let path = folder.path();
+        for bytes in [b"{broken".as_slice(), b"[1,2,3]\r\n"] {
+            fs::write(&path, bytes).unwrap();
+            let mut saves = SaveState::default();
+            let now = Instant::now();
+            saves.schedule(now);
+            for action in [CloseAction::Request, CloseAction::Retry] {
+                saves.close(action, || Preferences::default().save_to(&path));
+                assert!(saves.pending() && !saves.exiting());
+                assert!(saves.error.contains("Invalid settings"));
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+            }
+            saves.close(CloseAction::Discard, || panic!("write on discard"));
+            assert!(saves.exiting());
+            assert!(!saves.autosave(now + Duration::from_secs(1), || panic!("late write")));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn retry_updates_error_then_saves_after_temporary_file_is_unblocked() {
+        let folder = ConfigFolder::new();
+        let path = folder.path();
+        let tmp = path.with_extension(format!("rust-{}.tmp", std::process::id()));
+        let bytes = br#"{"future":true,"noAdmin":false}"#;
+        fs::write(&path, bytes).unwrap();
+        let mut prefs = Preferences::load_from(&path).unwrap();
+        prefs.no_admin = true;
+        fs::create_dir(&tmp).unwrap();
+        let mut saves = SaveState::default();
+        let mut attempts = 0;
+        let mut save = || {
+            attempts += 1;
+            if attempts == 1 {
+                return Err("first error".into());
+            }
+            prefs.save_to(&path)
+        };
+        saves.close(CloseAction::Request, &mut save);
+        assert_eq!(saves.error, "first error");
+        saves.close(CloseAction::Retry, &mut save);
+        assert!(saves.pending());
+        assert!(saves.error.contains("Could not write"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_dir(&tmp).unwrap();
+        saves.close(CloseAction::Retry, &mut save);
+        assert_eq!(attempts, 3);
+        assert!(saves.exiting());
+        let root = read_config(&path).unwrap();
+        assert_eq!(root["noAdmin"], true);
+        assert_eq!(root["future"], true);
     }
 
     #[test]
