@@ -1,10 +1,14 @@
 # Phase 1 verification matrix
 
-**Phase 1 closed for local Windows and offline acceptance on December 19, 2026. Local PASS. Hosted CI DEFERRED. Public release unqualified.**
+**Phase 1 closed for local Windows and offline acceptance on December 19, 2026. Public release remains unqualified.**
 
 This matrix covers the local Windows build and offline behavior. The [integrated audit](phase1.8-integrated-reliability-audit.md) records the decision, failures and evidence. The Phase 1.8 baseline is **157 tests**, including the 153 from Phase 1.7B. An offline pass does not establish live interoperability, recording protection or release readiness.
 
-**Local verification and scoped publication.** [Phase 2C](phase2c-github-sync-preflight.md) synchronized the integration branch. The owner subsequently authorized normal pushes of verified development work within an explicit branch and review scope. Keep acceptance local. Preserve all required checks. Hosted CI stays **DEFERRED**. The earlier January 1, 2027 allowance date grants no authority to run jobs, buy capacity, open or update a PR, merge or release.
+**[Phase 2E.A](phase2ea-integration.md)** records the hosted Core pass for
+`d4fd9133d0d3c68f72acb568a78b0e2ec1d37c5a` only. The integration has
+separate local evidence. Hosted Desktop did not run. Earlier deferrals and
+run authorizations below describe their own milestones. Each further
+hosted run and any merge require separate owner authorization.
 
 ## Historical results and current coverage
 
@@ -51,14 +55,14 @@ Use the [operating instructions](local-verification.md) for the separate
 tooling controls and reserved interactive Desktop run on the same Core ID.
 The [local record](phase2a-local-verification-artifacts.md) covers the scope
 of the candidate. A headless run cannot satisfy Desktop or the extraction
-smoke check. Hosted CI remains DEFERRED until explicit owner reauthorization,
-including after January 1, 2027. No replacement cloud CI, hosted or self-hosted
-Actions runners, release publication, paid capacity or check bypass.
-The original remote-write hold has since been revised as described above.
+smoke check. At that stage the owner had deferred hosted CI. A calendar
+date alone never authorizes another run, paid capacity, release publication
+or a check bypass. [Phase 2C](phase2c-github-sync-preflight.md) records the
+subsequent branch publication.
 
 **[Phase 2B](phase2b-local-ci-draft.md) passed local static review.**
-The [manual Core/tooling draft](ci/local-draft-contract.md) remains inactive.
-No new Rust or Desktop result. A future trial requires owner approval of
+The [manual Core/tooling draft](ci/local-draft-contract.md) was inactive.
+There was no new Rust or Desktop result. A trial required owner approval of
 the exact revisions, compatible MSVC/SDK/shell and fresh native evidence.
 Hosted Desktop is outside the job. Public release and path/privacy review
 remain UNQUALIFIED.

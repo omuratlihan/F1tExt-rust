@@ -6,13 +6,10 @@ chain only after parity is demonstrated.
 Win32 integration remains in scope. The [Phase 0 baseline](phase0-baseline.md)
 records the starting revision, observed limitations and source references.
 
-**Development and acceptance stay on the local Windows machine.**
-After [Phase 2C](phase2c-github-sync-preflight.md), the owner authorized
-normal development-branch pushes within the reviewed scope of each handoff.
-Preserve all checks. Hosted CI stays **DEFERRED**. Neither the earlier
-January 1, 2027 allowance date nor a plan change authorizes PRs, integration
-into main, hosted or self-hosted jobs, reruns, alternative runners, releases
-or compute purchases. These decisions remain separate.
+**[Phase 2E.A](phase2ea-integration.md) brings the existing Windows work to
+owner review.** Local verification remains required. The single hosted Core
+pass applies only to the recorded source commit. A merge, another hosted
+run and any release each require separate owner authorization.
 
 ## 0. Establish the baseline
 
@@ -149,8 +146,8 @@ Phase 2A was checkpointed locally at
 
 **[Phase 2B](phase2b-local-ci-draft.md) completed local draft preparation.**
 The manual Windows Core/tooling draft is inert and passed local static checks.
-The [activation handoff](ci/local-draft-contract.md) keeps hosted execution
-deferred. Resolve the exact MSVC installation and image selection, qualify
+The [activation handoff](ci/local-draft-contract.md) deferred hosted execution
+at that stage. Resolve the exact MSVC installation and image selection, qualify
 a fresh static native build without binary caches and demonstrate a clean
 Windows checkout before claiming reproducibility. Only an explicitly authorized
 successful hosted run with the reviewed SHA and a run link can qualify hosted
@@ -176,9 +173,11 @@ Default-branch registration passed. The first hosted preparation failed before
 Core. [Phase 2D.1](phase2d.1-bootstrap-diagnostics.md) improves diagnostics.
 The second run exposed a compiler and linker revision mismatch before
 native acquisition. [Phase 2D.3](phase2d.3-hosted-msvc-compatibility.md)
-keeps the local pin and defines one separately gated hosted pair. The next
-qualification requires approval for the reviewed successor SHA. Keep
-Desktop and further Stats extraction separate.
+keeps the local pin and defines one separately gated hosted pair.
+[Run 50584899425](https://github.com/omuratlihan/F1tExt-rust/actions/runs/50584899425)
+then passed for `d4fd9133d0d3c68f72acb568a78b0e2ec1d37c5a`. The integration
+preserves the first Stats extraction and the manual workflow. Desktop
+stays local and further Stats extraction is outside this handoff.
 
 ## 3. Separate the smallest shared core
 

@@ -162,7 +162,7 @@ and raw file hashes. It relies on the original runner for the individual UI
 assertions. Run the smoke check alone. It has its own isolated working directory
 and timeout and does not acquire the interactive driver's mutex.
 
-The [Phase 2D contract](ci/local-draft-contract.md) permits publication of the
-reviewed development branch. Local verification remains required. Integration
-and the first hosted run await explicit authorization. Keep Desktop local.
+The [integration note](phase2ea-integration.md) identifies the one commit
+that passed hosted Core under the [manual contract](ci/local-draft-contract.md).
+Keep Desktop local. A further run and a merge require separate owner decisions.
 No paid capacity, alternative CI or public release is authorized.

@@ -7,7 +7,9 @@ registered this workflow path on main. The first approved run failed during
 setup. Its authorization is spent. [Phase 2D.1](../phase2d.1-bootstrap-diagnostics.md)
 introduced the diagnostics used in the second run. The second authorization
 is also spent. [Phase 2D.3](../phase2d.3-hosted-msvc-compatibility.md)
-separates the observed Windows profile. A new run needs approval for its exact SHA. The [Phase 2B draft](https://github.com/omuratlihan/F1tExt-rust/blob/2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4/docs/ci/drafts/windows-core.draft.yml.txt)
+separates the observed Windows profile. [Phase 2E.A](../phase2ea-integration.md)
+records the successful third run. Its authorization is spent. A new run
+needs owner approval for its exact SHA. The [Phase 2B draft](https://github.com/omuratlihan/F1tExt-rust/blob/2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4/docs/ci/drafts/windows-core.draft.yml.txt)
 and its [local results](../phase2b-local-ci-draft.md) remain historical.
 The old draft path now points here. The two validator filenames are retained.
 
@@ -76,7 +78,8 @@ requires the following exact file versions. Missing or mixed pairs fail.
 | `hosted-windows-2025` | 19.52.37032.0 | 14.52.37032.0 | Fixed job policy after runner, Git, operator and dispatch checks |
 
 The hosted pair was observed in [run 2](https://github.com/omuratlihan/F1tExt-rust/actions/runs/50580270225)
-and remains unqualified. The job sets `F1TEXT_WINDOWS_PROFILE` as a fixed
+and passed [run 50584899425](https://github.com/omuratlihan/F1tExt-rust/actions/runs/50584899425)
+for the recorded source only. The job sets `F1TEXT_WINDOWS_PROFILE` as a fixed
 assertion. There is no dispatch input for choosing a profile. The Core
 child requires `-HostedCore` and independently verifies the current
 dispatch and sealed bootstrap and tooling receipts before starting Cargo.
