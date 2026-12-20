@@ -1,0 +1,114 @@
+name: Windows Core/tooling verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Owner-reviewed full commit SHA (comparison only)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: f1text-windows-core
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  core:
+    name: Windows Core/tooling verification
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      APPROVED_SHA: ${{ inputs.approved_sha }}
+    steps:
+      - name: Check dispatch before checkout
+        timeout-minutes: 2
+        run: |-
+          $repo = 'omuratlihan/F1tExt-rust'
+          $ref = 'refs/heads/ci/f1text-hosted-core'
+          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne $repo -or
+              $env:GITHUB_REF -cne $ref -or $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/windows-core.yml@$ref" -or
+              !$env:GITHUB_ACTOR -or $env:GITHUB_ACTOR -cne $env:GITHUB_TRIGGERING_ACTOR -or
+              $env:GITHUB_ACTOR_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or
+              $env:APPROVED_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_SHA -cne $env:APPROVED_SHA -or
+              $env:GITHUB_WORKFLOW_SHA -cne $env:APPROVED_SHA) { throw 'Unapproved dispatch' }
+          if ($PSVersionTable.PSVersion.ToString() -cne '7.6.11' -or !$env:ImageOS -or !$env:ImageVersion -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or
+              ![IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP)) { throw 'Unqualified runner or shell' }
+          Write-Host "Run $env:GITHUB_RUN_ID attempt 1 on $env:ImageOS $env:ImageVersion pwsh $($PSVersionTable.PSVersion)"
+          Write-Host "$env:GITHUB_WORKFLOW_REF workflow=$env:GITHUB_WORKFLOW_SHA ref=$ref source=$env:GITHUB_SHA"
+
+      - name: Check out the event commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          set-safe-directory: false
+          clean: true
+
+      - name: Verify checkout and prepare isolated dependencies
+        timeout-minutes: 45
+        run: |-
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $changes = git status --porcelain --untracked-files=all --ignored
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($changes -or $head -cne $env:APPROVED_SHA -or $head -cne $env:GITHUB_SHA -or
+              $head -cne $env:GITHUB_WORKFLOW_SHA) { throw 'Unexpected checkout' }
+          $account = "$env:GITHUB_ACTOR_ID+$env:GITHUB_ACTOR@users.noreply.github.com"
+          $headers = @(git show -s --no-notes --format=%ae%n%ce HEAD)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($headers.Count -ne 2 -or $headers[0] -cne $account -or $headers[1] -cne $account) { throw 'Unexpected operator' }
+          Write-Host "Checkout $head"
+          pwsh -NoProfile -File tools/ci/bootstrap.ps1 *> "$env:RUNNER_TEMP/bootstrap.log"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $changes = git status --porcelain --untracked-files=all
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($changes -or $head -cne $env:APPROVED_SHA) { throw 'Source changed before loading verification helpers' }
+          try {
+            . ./tools/ci/hosted.ps1
+            $setup = Enter-HostedGate
+            Write-BootstrapSummary $setup
+          } catch { throw 'Bootstrap receipt verification failed' }
+
+      - name: Verify tooling
+        timeout-minutes: 5
+        run: |-
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $changes = git status --porcelain --untracked-files=all
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($changes -or $head -cne $env:APPROVED_SHA) { throw 'Source changed before tooling' }
+          try {
+            . ./tools/ci/hosted.ps1
+            $setup = Enter-HostedGate
+            pwsh -NoProfile -File scripts/test-verification.ps1 *> "$env:RUNNER_TEMP/tooling.log"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Confirm-HostedTooling $setup
+          } catch { throw 'Tooling verification failed' }
+
+      - name: Verify Core
+        timeout-minutes: 60
+        run: |-
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $changes = git status --porcelain --untracked-files=all
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($changes -or $head -cne $env:APPROVED_SHA) { throw 'Source changed before Core' }
+          try {
+            . ./tools/ci/hosted.ps1
+            $setup = Enter-HostedGate
+            Confirm-HostedTooling $setup
+            pwsh -NoProfile -File scripts/verify-local.ps1 -Suite Core *> "$env:RUNNER_TEMP/core.log"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Confirm-HostedCore $setup
+          } catch { throw 'Core verification failed' }
