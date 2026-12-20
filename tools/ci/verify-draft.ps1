@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$ToolDirectory,
-    [string]$Draft = "$PSScriptRoot/../../docs/ci/drafts/windows-core.draft.yml.txt"
+    [Alias('Draft')][string]$Workflow = "$PSScriptRoot/../../.github/workflows/windows-core.yml"
 )
 
 Set-StrictMode -Version Latest
@@ -59,11 +59,10 @@ function Assert-Node($node, $expected, [string]$at) {
 $lint = Get-CheckedTool 'actionlint.exe' '54CA21BE3DE4C7CFA26914AA8B61BD76BF573EF3CAAC5F80D110558CDF241718'
 $yaml = Get-CheckedTool 'YamlDotNet.dll' '3316B41A0D2717B593774FF04FC0A42E538BEF8E3DBD7B15D22C174A1037481B'
 Add-Type -LiteralPath $yaml
-$path = [IO.Path]::GetFullPath($Draft)
-if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Missing draft' }
+$path = [IO.Path]::GetFullPath($Workflow)
+if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Missing workflow' }
 $hash = (Get-FileHash -LiteralPath $path).Hash
 $text = $utf8.GetString([IO.File]::ReadAllBytes($path))
-if (!$text.StartsWith('# NOT ACTIVATED.')) { throw 'Missing inert label' }
 $stream = [YamlDotNet.RepresentationModel.YamlStream]::new()
 try { $stream.Load([IO.StringReader]::new($text)) }
 catch { throw "Invalid YAML $($_.Exception.Message)" }
@@ -73,18 +72,17 @@ if ($stream.Documents.Count -ne 1) { throw 'Expected one document' }
 # Any change to setup, commands, redirection or exit handling requires review.
 $name = 'Windows Core/tooling verification'
 $steps = @(
-    @{ name='Check operator approval against the event and workflow'; 'timeout-minutes'=2
-       env=@{ APPROVED_SHA='${{ inputs.approved_sha }}' }
-       run='D56EF3E6739A6D93E272E36D42A0EF6A68020AB57561C58D87AE4D936232AC79' }
+    @{ name='Check dispatch before checkout'; 'timeout-minutes'=2
+       run='CAE5406449629C06E6A42F9160BBBC0E7C36608EC6A1CF84C5E9CE1C1493D5E7' }
     @{ name='Check out the event commit'; 'timeout-minutes'=5
        uses='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
        with=@{ ref='${{ github.sha }}'; 'persist-credentials'='false'; 'set-safe-directory'='false'; clean='true' } }
-    @{ name='Verify source and prepare isolated dependencies'; 'timeout-minutes'=45
-       run='15FEE5F4F4CB6F032EE9300CDB1F9212AFDB8E445E627DE103E334BAC3D5D89D' }
+    @{ name='Verify checkout and prepare isolated dependencies'; 'timeout-minutes'=45
+       run='93D0833C8C6AAAA1C59451FC68574C7BCC64EF578C90FDF98BD6FA9496DF1828' }
     @{ name='Verify tooling'; 'timeout-minutes'=5
-       run='90D85F625D5B35601A796FBF56E024F4F8553B11F91DC380CE6C957DC561932C' }
+       run='2D7D4DD5F3B859DB8A00EFE42EDD15FB12C9A61C03B8D2029DCD88C2681D7A9A' }
     @{ name='Verify Core'; 'timeout-minutes'=60
-       run='AAABACDEFD4A40EF24734241457C1E21A898ADDDF6BCCA56724974C9C2E309FA' }
+       run='1158DF99F6F2C605816C6A7EB862A651B2FC3F0954166D1CAA89990798C12069' }
 )
 Assert-Node $stream.Documents[0].RootNode @{
     name=$name
@@ -94,13 +92,28 @@ Assert-Node $stream.Documents[0].RootNode @{
     permissions=@{ contents='read' }
     concurrency=@{ group='f1text-windows-core'; 'cancel-in-progress'='false' }
     defaults=@{ run=@{ shell='pwsh' } }
-    jobs=@{ core=@{ name=$name; 'runs-on'='windows-2025'; 'timeout-minutes'=120; steps=$steps } }
+    jobs=@{ core=@{ name=$name; 'runs-on'='windows-2025'; 'timeout-minutes'=120
+        env=@{ APPROVED_SHA='${{ inputs.approved_sha }}' }; steps=$steps } }
 } 'workflow'
+
+# Pin the extracted setup and receipt checks too. Normalize checkout line endings only.
+function Assert-CiHelper([string]$file,[string]$expected) {
+    $errors = $null
+    $null = [Management.Automation.Language.Parser]::ParseFile($file,[ref]$null,[ref]$errors)
+    if ($errors) { throw 'Invalid CI helper syntax' }
+    $bytes = [IO.File]::ReadAllBytes($file)
+    $body = $utf8.GetString($bytes).Replace("`r`n","`n")
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($body))) -cne $expected) {
+        throw 'Unreviewed CI helper'
+    }
+}
+Assert-CiHelper "$PSScriptRoot/hosted.ps1" '0378D5EFC8A191A50B951CA51BB450EB6049C95834394646DA5882DD47C66D58'
+Assert-CiHelper "$PSScriptRoot/bootstrap.ps1" '45D3A000C79E15482F1F303467D8EF425A08BDDF0BFAB9F66EF645B9EDA84BD6'
 
 # Parse referenced files without loading any application or build code.
 $required = @{
     'lib/common' = 'New-OwnedDirectory','Get-Sha','Invoke-Attempt'
-    'lib/toolchain' = 'Get-RustProfile','Get-NativeProfile'
+    'lib/toolchain' = 'Get-RustProfile','Get-NativeProfile','Get-WindowsProfile'
     'lib/core' = 'Invoke-Core'
 }
 foreach ($file in 'test-verification','verify-local','lib/common','lib/toolchain','lib/core',
@@ -123,5 +136,5 @@ foreach ($file in 'test-verification','verify-local','lib/common','lib/toolchain
 }
 if (!(Test-Path -LiteralPath "$repo/scripts/lib/Window.cs" -PathType Leaf)) { throw 'Missing tooling interop' }
 Invoke-DraftLint $lint @('-verbose','-no-color',$path)
-if ((Get-FileHash -LiteralPath $path).Hash -cne $hash) { throw 'Draft changed during validation' }
+if ((Get-FileHash -LiteralPath $path).Hash -cne $hash) { throw 'Workflow changed during validation' }
 Write-Host "Static checks passed SHA256=$hash"

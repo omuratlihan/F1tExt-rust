@@ -232,14 +232,15 @@ function Get-Source {
     $paths = [string[]]((Read-Tool $git @('ls-files','-z','--cached','--others',
         '--','.cargo','.gitignore','Cargo.toml','Cargo.lock','build.rs','rust-toolchain.toml','LICENSE',
         'rust-toolchain','rustfmt.toml','.rustfmt.toml','clippy.toml','.clippy.toml',
-        'src','native','scripts','tests','benches','examples','assets')).Split([char]0,[StringSplitOptions]::RemoveEmptyEntries))
+        'src','native','scripts','.github/workflows','tools/ci','tests','benches','examples','assets')).Split([char]0,[StringSplitOptions]::RemoveEmptyEntries))
     [array]::Sort($paths,[StringComparer]::Ordinal)
     $hashes = [ordered]@{}
     foreach ($name in $paths) {
         Assert-PlainPath "$Repo/$name"
         $hashes[$name] = Get-Sha "$Repo/$name"
     }
-    foreach ($key in 'Cargo.lock','rust-toolchain.toml','scripts/lib/common.ps1','src/main.rs','native/dx11.cpp') {
+    foreach ($key in 'Cargo.lock','rust-toolchain.toml','scripts/lib/common.ps1','src/main.rs','native/dx11.cpp',
+        '.github/workflows/windows-core.yml','tools/ci/hosted.ps1','tools/ci/bootstrap.ps1') {
         if (!$hashes.Contains($key)) { throw "Missing input $key" }
     }
     $state = Read-Tool $git @('--no-optional-locks','-c','core.quotePath=false','status','--short','-uall')
@@ -253,7 +254,7 @@ function Get-Source {
 function Assert-DeliveryText {
     $names = (Read-Tool git.exe @('ls-files','-z','--others','--exclude-standard')).Split([char]0,[StringSplitOptions]::RemoveEmptyEntries)
     foreach ($name in $names) {
-        if ($name -notmatch '\.(ps1|cs|md|toml|rs|txt|json)$') { throw "Unreviewed new file $name" }
+        if ($name -cne '.github/workflows/windows-core.yml' -and $name -notmatch '\.(ps1|cs|md|toml|rs|txt|json)$') { throw "Unreviewed new file $name" }
         $text = $Utf8.GetString([IO.File]::ReadAllBytes("$Repo/$name"))
         if ($text -match '(?m)[ \t]+\r?$|^(?:<<<<<<<|>>>>>>>|=======)(?:\s|$)|\x00|\r(?!\n)' -or
             $text -notmatch '\n\z' -or $text[0] -eq [char]0xfeff) { throw "Encoding, conflict or whitespace $name" }

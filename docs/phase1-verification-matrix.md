@@ -80,6 +80,13 @@ groups passed on the sealed Core executable. Supplemental DX11 and OpenGL
 runs exercised native Stats loading, timeout, retry and rejection of delayed
 results across reconnects. The Phase 2A package remains historical.
 
+**[Phase 2D](phase2d-windows-core-ci.md) prepares manual Windows Core.**
+The [workflow contract](ci/local-draft-contract.md) covers exact toolchain
+selection, fresh native inputs, dispatch identity and offline verification.
+Check workflow policy and controlled failures when changing these paths.
+Hosted qualification remains pending. Preserve the Phase 3 Desktop evidence
+only for its original binary.
+
 The longer reliability repeats below are for relevant changes.
 
 1. Start with a clean local Windows x64 MSVC checkout. Pin the approved Rust toolchain, MSVC, SDK, vcpkg revision, static FreeType triplet and CRT flag. Check lockfile and source manifests before and after the build. Use approved cached dependencies offline. Reject lock drift or changed graphics inputs without review.

@@ -52,8 +52,9 @@ Do not open the candidate directly. Ordinary startup could contact the client.
   is the checked override. The verifier disables rustup auto-install, resolves the
   actual bin directory and checks host and versions. Unqualified proxy commands
   outside the scripts can try to install a missing numeric pin.
-- Use one registered **or on-disk** Visual Studio toolset 14.52.37025 under the
-  standard Program Files (x86) VS layout, Windows Kits 10.0.26100.0 and a plain
+- Use one Visual Studio toolset 14.52.37025 with x64 cl 19.52.37029.0 and
+  link 14.52.37029.0. Discovery combines vswhere registration with both
+  standard Program Files layouts. Use Windows Kits 10.0.26100.0 and a plain
   shell without competing Rust, compiler, target, test thread or linker overrides.
   The verifier sets child-only include, library, compiler and linker paths and
   requires evidence for the Windows target, static CRT and native commands.
@@ -126,7 +127,8 @@ Logs, step records, driver observations, images and sample JSON are under
 `evidence/`. The qualified executable lives in `candidate/` under Core.
 The evidence list excludes itself, receipt files, temporary work and Cargo
 output. The source manifest covers Git-listed tracked and new application,
-native, Cargo, license, toolchain and verification inputs. Documentation is
+native, Cargo, license, toolchain, workflow and verification inputs, including
+all of `tools/ci`. Documentation is
 checked separately so updating an already modified report does not change the
 tested digest. Changing the path/status list invalidates the checkout match.
 Keep the original Cargo executable in the recorded target as well as its
@@ -160,7 +162,7 @@ and raw file hashes. It relies on the original runner for the individual UI
 assertions. Run the smoke check alone. It has its own isolated working directory
 and timeout and does not acquire the interactive driver's mutex.
 
-All work remains local until explicit owner authorization, including after
-January 1, 2027. Preserve required checks. No remote writes, Actions, substitute
-cloud CI, paid capacity or publication. Hosted CI is **DEFERRED** and public
-release is **UNQUALIFIED**. Carry this policy into subsequent handoffs.
+The [Phase 2D contract](ci/local-draft-contract.md) permits publication of the
+reviewed development branch. Local verification remains required. Integration
+and the first hosted run await explicit authorization. Keep Desktop local.
+No paid capacity, alternative CI or public release is authorized.

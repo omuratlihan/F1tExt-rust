@@ -135,40 +135,78 @@ function Get-VcpkgProfile {
 }
 
 $NativeLibs = 'freetype','libzs','libpng16','bz2','brotlidec','brotlienc','brotlicommon'
-function Get-NativeProfile {
+function Find-VisualStudio {
     $pf = [Environment]::GetFolderPath('ProgramFilesX86')
-    $msvc = @(Get-Item "$pf/Microsoft Visual Studio/*/*/VC/Tools/MSVC/14.52.37025" |
-        Where-Object { Test-Path -LiteralPath "$($_.FullName)/bin/Hostx64/x64/cl.exe" })
-    if ($msvc.Count -ne 1) { throw 'Need one VS Build Tools 14.52.37025 installation' }
-    $vc = $msvc[0].FullName
-    $sdk = "$pf\Windows Kits\10"
+    $vswhere = "$pf\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path -LiteralPath $vswhere) {
+        (Read-Tool $vswhere @('-utf8','-products','*','-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+            '-property','installationPath')) -split '\r?\n' | Where-Object { $_ }
+    }
+    foreach ($base in $pf,[Environment]::GetFolderPath('ProgramFiles')) {
+        if (Test-Path -LiteralPath "$base/Microsoft Visual Studio") {
+            Get-Item "$base/Microsoft Visual Studio/*/*" | Where-Object PSIsContainer | ForEach-Object FullName
+        }
+    }
+}
+
+function Resolve-Toolset([string[]]$installations) {
+    $candidates = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($root in $installations) {
+        $vc = [IO.Path]::GetFullPath("$root/VC/Tools/MSVC/14.52.37025")
+        if (Test-Path -LiteralPath "$vc/bin/Hostx64/x64/cl.exe" -PathType Leaf) { $null=$candidates.Add($vc) }
+    }
+    if ($candidates.Count -ne 1) { throw 'Need one VS x64 toolset 14.52.37025' }
+    $candidates | Select-Object -First 1
+}
+
+function Assert-WindowsProfile($profile) {
+    if ($profile.compiler -cne '19.52.37029.0' -or $profile.linker -cne '14.52.37029.0' -or
+        $profile.version -cne '10.0.26100.0') { throw 'Unqualified compiler, linker or SDK' }
+}
+
+# Must also work before vcpkg has installed anything.
+function Get-WindowsProfile {
+    $vc = Resolve-Toolset @(Find-VisualStudio)
+    $sdk = [Environment]::GetFolderPath('ProgramFilesX86') + '\Windows Kits\10'
     $ver = '10.0.26100.0'
     $bin = "$vc\bin\Hostx64\x64"
     $result = [ordered]@{
         tools=$vc; bin=$bin; sdk=$sdk; version=$ver
         compiler=[Diagnostics.FileVersionInfo]::GetVersionInfo("$bin\cl.exe").FileVersion
         linker=[Diagnostics.FileVersionInfo]::GetVersionInfo("$bin\link.exe").FileVersion
-        hashes=[ordered]@{}; vcpkg=Get-VcpkgProfile
+        hashes=[ordered]@{}
     }
-    foreach ($file in 'cl.exe','c1xx.dll','c2.dll','lib.exe','link.exe') {
+    Assert-WindowsProfile $result
+    $result.hashes['rc.exe'] = Get-Sha "$sdk/bin/$ver/x64/rc.exe"
+    foreach ($file in 'cl.exe','c1.dll','c1xx.dll','c2.dll','lib.exe','link.exe') {
         $result.hashes[$file] = Get-Sha "$bin/$file"
     }
     foreach ($file in 'include/vector','lib/x64/libcmt.lib','lib/x64/libcpmt.lib','lib/x64/libvcruntime.lib') {
         $result.hashes[$file] = Get-Sha "$vc/$file"
     }
-    foreach ($file in 'Include/um/Windows.h','Include/um/d3d11.h','Include/shared/dxgi.h','Lib/um/x64/d3d11.lib',
+    foreach ($file in 'Include/ucrt/stdio.h','Include/um/Windows.h','Include/um/d3d11.h','Include/shared/dxgi.h','Lib/um/x64/d3d11.lib',
         'Lib/um/x64/dxgi.lib','Lib/um/x64/kernel32.lib','Lib/ucrt/x64/libucrt.lib') {
         $result.hashes[$file] = Get-Sha "$sdk/$($file.Split('/')[0])/$ver/$($file.Split('/',2)[1])"
     }
     $result
 }
 
-function Get-BuildEnvironment($rust,$native,[string]$buildTarget) {
+function Get-NativeProfile {
+    $result = Get-WindowsProfile
+    $result.vcpkg = Get-VcpkgProfile
+    $result
+}
+
+function Assert-BuildEnvironment {
     $reject = '^(RUSTFLAGS|RUSTC.*|RUSTDOC.*|RUSTFMT|ARFLAGS.*|CRATE_CC_NO_DEFAULTS|RUST_TEST_THREADS|CARGO_(ENCODED_RUST.*|TARGET.*|BUILD_.*|PROFILE_.*)|' +
         'CC|CXX|AR|CL|_CL_|LINK|_LINK_|LIB|LIBPATH|INCLUDE|CFLAGS|CXXFLAGS|[A-Z_]*VCPKG.*|(?:CC|CXX|AR|CFLAGS|CXXFLAGS)_.*|HOST_.*|TARGET_.*)$'
     foreach ($var in [Environment]::GetEnvironmentVariables().Keys) {
         if ($var -match $reject -and $var -ne 'VCPKG_ROOT') { throw "Remove build override $var in this shell" }
     }
+}
+
+function Get-BuildEnvironment($rust,$native,[string]$buildTarget) {
+    Assert-BuildEnvironment
     $vc = $native.tools
     $sdk = $native.sdk
     $ver = $native.version

@@ -1,18 +1,18 @@
 #requires -Version 7.6
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$EvidenceRoot)
+param([Parameter(Mandatory)][string]$EvidenceRoot,[Parameter(Mandatory)][string]$ToolDirectory)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/../..")
 $base = (Get-Item -LiteralPath $EvidenceRoot).FullName
-if ([IO.Path]::GetRelativePath($repo,$base) -notmatch '^\.local-artifacts\\phase2b-[a-z0-9-]+$') {
-    throw 'Use an ignored .local-artifacts/phase2b-* directory with a tools subdirectory'
+if ([IO.Path]::GetRelativePath($repo,$base) -notmatch '^\.local-artifacts\\phase2d-[a-z0-9-]+$') {
+    throw 'Use an ignored .local-artifacts/phase2d-* directory'
 }
-$tools = "$base/tools"
+$tools = (Get-Item -LiteralPath $ToolDirectory).FullName
 $verify = "$PSScriptRoot/verify-draft.ps1"
 $dir = (New-Item -ItemType Directory -Path "$base/cases-$([guid]::NewGuid().ToString('N'))").FullName
-$original = [IO.File]::ReadAllText("$repo/docs/ci/drafts/windows-core.draft.yml.txt").Replace("`r`n","`n")
+$original = [IO.File]::ReadAllText("$repo/.github/workflows/windows-core.yml").Replace("`r`n","`n")
 $results = [Collections.Generic.List[object]]::new()
 Write-Host $dir
 
@@ -38,7 +38,7 @@ function Test-Case([string]$label, [string]$from, [string]$to, [string]$diagnost
 }
 
 Test-Case valid '' '' 'Static checks passed' $tools 0
-Test-Case missing '' '' 'Missing draft'
+Test-Case missing '' '' 'Missing workflow'
 Test-Case malformed 'contents: read' 'contents: [' 'Invalid YAML'
 Test-Case duplicate 'contents: read' "contents: read`n  contents: write" 'Duplicate key'
 Test-Case anchor 'contents: read' 'contents: &permission read' 'Unsupported node'
@@ -53,10 +53,33 @@ Test-Case upload '    steps:' "    steps:`n      - uses: actions/upload-artifact
 Test-Case desktop '-Suite Core' '-Suite All' 'Unreviewed commands'
 Test-Case ignored '      - name: Verify Core' "      - name: Verify Core`n        continue-on-error: true" 'Unexpected keys'
 Test-Case skipped '      - name: Verify tooling' "      - name: Verify tooling`n        if: false" 'Unexpected keys'
-Test-Case masked "          exit `$LASTEXITCODE`n`n      - name: Verify Core" "          exit 0`n`n      - name: Verify Core" 'Unreviewed commands'
+Test-Case masked "if (`$LASTEXITCODE) { exit `$LASTEXITCODE }`n            Confirm-HostedCore" "exit 0`n            Confirm-HostedCore" 'Unreviewed commands'
 Test-Case omitted 'pwsh -NoProfile -File scripts/test-verification.ps1' 'Write-Host PASS' 'Unreviewed commands'
 Test-Case path 'scripts/verify-local.ps1' 'scripts/missing.ps1' 'Unreviewed commands'
 Test-Case no-validator '' '' 'Missing or unapproved tool actionlint' $dir
+Test-Case push 'workflow_dispatch:' 'push:' 'Unexpected key'
+Test-Case missing-sha 'required: true' 'required: false' 'Unexpected value'
+Test-Case ref-input 'approved_sha:' 'checkout_ref:' 'Unexpected key'
+Test-Case direct-input 'Unapproved dispatch' '${{ inputs.approved_sha }}' 'Unreviewed commands'
+Test-Case rerun "GITHUB_RUN_ATTEMPT -cne '1'" "GITHUB_RUN_ATTEMPT -cne '2'" 'Unreviewed commands'
+Test-Case no-checkout-guard 'Unexpected checkout' 'Ignored checkout' 'Unreviewed commands'
+Test-Case setup-path 'tools/ci/bootstrap.ps1' 'tools/ci/other.ps1' 'Unreviewed commands'
+Test-Case write 'contents: read' 'contents: write' 'Unexpected value'
+Test-Case second-job 'jobs:' "jobs:`n  extra: {}" 'Unexpected keys'
+Test-Case cache '    steps:' "    steps:`n      - uses: actions/cache@v4" 'Unexpected steps'
+
+# A syntactically valid edit to the dependency acquisition command must fail closed.
+$copy = (New-Item -ItemType Directory -Path "$dir/helpers").FullName
+foreach ($name in 'hosted','bootstrap','verify-draft') {
+    Copy-Item -LiteralPath "$PSScriptRoot/$name.ps1" -Destination $copy
+}
+$setup = "$copy/bootstrap.ps1"
+$body = [IO.File]::ReadAllText($setup)
+if (!$body.Contains('--binarysource=clear')) { throw 'Missing binary cache policy' }
+[IO.File]::WriteAllText($setup,$body.Replace('--binarysource=clear','--binarysource=default'))
+$verify = "$copy/verify-draft.ps1"
+Test-Case cache-policy '' '' 'Unreviewed CI helper'
+$verify = "$PSScriptRoot/verify-draft.ps1"
 
 # Exercise the real child invocation and logging function with an owned process.
 # The normal entrypoint still checks both tool hashes before this additional probe.
@@ -74,6 +97,7 @@ $item = "$dir/valid İzmir & 雪.txt"
 $output = @(& "$PSHOME/pwsh.exe" -NoProfile -File "$dir/probe.ps1" $verify $tools "$dir/stub.ps1" $item 2>&1)
 $code = $LASTEXITCODE
 $output | Set-Content -LiteralPath "$dir/probe.log"
+if ($code -ne 23) { throw "Expected probe exit 23, got $code. See probe.log" }
 $actual = Get-Content -Raw -LiteralPath "$dir/args.json" | ConvertFrom-Json
 if ($code -ne 23 -or 'PASS' -cnotin $output -or 'Validator exit 23' -cnotin $output -or
     $actual.Count -ne 3 -or $actual[0] -cne '-verbose' -or $actual[1] -cne '-no-color' -or !$item.Equals($actual[2])) {

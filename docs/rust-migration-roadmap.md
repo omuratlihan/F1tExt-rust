@@ -170,6 +170,12 @@ stayed at `199da0e311e98fe193295783f24b15e0193e6207`. The draft stays inert.
 Default-branch integration and a single hosted qualification require separate
 owner approvals.
 
+**[Phase 2D](phase2d-windows-core-ci.md) follows the first Phase 3 slice.**
+The [manual candidate](ci/local-draft-contract.md) replaces the inert draft.
+Publish only the verified development branch under this handoff. Default-branch
+registration and a single hosted Core qualification await specific approval.
+Keep local verification and the separate Desktop boundary.
+
 ## 3. Separate the smallest shared core
 
 **[Phase 3](phase3-shared-core-stats-worker.md) passed locally for the first slice.**
@@ -177,7 +183,7 @@ The ImGui frontend now uses `stats::worker` for serial dispatch, session
 changes and result routing. Core and all 16 Desktop groups passed, along
 with offline Stats reconnect and recovery on DX11 and OpenGL.
 
-Next isolate the read-only history and detail presentation state, including
+The next architectural task, Phase 3B, is to isolate the read-only history and detail presentation state, including
 selection, loading, empty results, errors and retry. Keep the existing ImGui
 screen and test session changes before adding a frontend. Other workers and
 the rest of the model remain separate work. Keep the blocking clients,
