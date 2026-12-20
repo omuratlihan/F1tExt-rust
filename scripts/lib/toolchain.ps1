@@ -149,35 +149,84 @@ function Find-VisualStudio {
     }
 }
 
-function Resolve-Toolset([string[]]$installations) {
-    $candidates = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($root in $installations) {
-        $vc = [IO.Path]::GetFullPath("$root/VC/Tools/MSVC/14.52.37025")
-        if (Test-Path -LiteralPath "$vc/bin/Hostx64/x64/cl.exe" -PathType Leaf) { $null=$candidates.Add($vc) }
+# An installation directory and the file versions of the tools in it are
+# different identities. Only the two complete pairs below are reviewed.
+function Get-WindowsPolicy($profileId) {
+    if ($profileId -isnot [string]) { throw 'Invalid Windows profile' }
+    if ($profileId.Equals('local')) {
+        $compiler = '19.52.37029.0'
+        $linker = '14.52.37029.0'
+    } elseif ($profileId.Equals('hosted-windows-2025')) {
+        $compiler = '19.52.37032.0'
+        $linker = '14.52.37032.0'
+    } else { throw 'Invalid Windows profile' }
+    [ordered]@{
+        id=$profileId; toolset='14.52.37025'; compiler=$compiler; linker=$linker; sdk='10.0.26100.0'
     }
-    if ($candidates.Count -ne 1) { throw 'Need one VS x64 toolset 14.52.37025' }
-    $candidates | Select-Object -First 1
 }
 
-function Assert-WindowsProfile($profile) {
-    if ($profile.compiler -cne '19.52.37029.0' -or $profile.linker -cne '14.52.37029.0' -or
-        $profile.version -cne '10.0.26100.0') { throw 'Unqualified compiler, linker or SDK' }
+function Get-ToolsetCandidates([string[]]$installations,$policy) {
+    $candidates = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($root in $installations) {
+        $vc = [IO.Path]::GetFullPath("$root/VC/Tools/MSVC/$($policy.toolset)")
+        if (Test-Path -LiteralPath "$vc/bin/Hostx64/x64/cl.exe" -PathType Leaf) { $null=$candidates.Add($vc) }
+    }
+    $candidates
+}
+
+function Resolve-Toolset([string[]]$installations,$policy) {
+    $candidates = @(Get-ToolsetCandidates $installations $policy)
+    if ($candidates.Count -ne 1) { throw "Need one VS x64 toolset $($policy.toolset)" }
+    $candidates[0]
+}
+
+function Get-X64Version([string]$file) {
+    for ($path = $file; $path; $path = [IO.Path]::GetDirectoryName($path)) { Assert-PlainPath $path }
+    $stream = [IO.File]::OpenRead($file)
+    try {
+        $reader = [Reflection.PortableExecutable.PEReader]::new($stream)
+        try {
+            if ($reader.PEHeaders.CoffHeader.Machine -ne [Reflection.PortableExecutable.Machine]::Amd64) {
+                throw 'Expected x64 Windows tool'
+            }
+        } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+    [Diagnostics.FileVersionInfo]::GetVersionInfo($file).FileVersion
+}
+
+function Assert-WindowsProfile($observed,$profileId,$trustedTools) {
+    $policy = Get-WindowsPolicy $profileId
+    if (!$policy.id.Equals($observed.profile) -or !$policy.compiler.Equals($observed.compiler) -or
+        !$policy.linker.Equals($observed.linker) -or !$policy.sdk.Equals($observed.version)) {
+        throw 'Unqualified compiler, linker or SDK'
+    }
+    if (!$trustedTools -or $observed.tools -ne $trustedTools -or $observed.bin -ne "$trustedTools\bin\Hostx64\x64" -or
+        [IO.Path]::GetFileName($trustedTools) -cne $policy.toolset -or
+        $observed.sdk -ne ([Environment]::GetFolderPath('ProgramFilesX86') + '\Windows Kits\10')) {
+        throw 'Wrong Windows tool search path'
+    }
 }
 
 # Must also work before vcpkg has installed anything.
-function Get-WindowsProfile {
-    $vc = Resolve-Toolset @(Find-VisualStudio)
+function Get-WindowsProfile($profileId) {
+    $policy = Get-WindowsPolicy $profileId
+    $vc = Resolve-Toolset @(Find-VisualStudio) $policy
     $sdk = [Environment]::GetFolderPath('ProgramFilesX86') + '\Windows Kits\10'
-    $ver = '10.0.26100.0'
+    $ver = $policy.sdk
     $bin = "$vc\bin\Hostx64\x64"
     $result = [ordered]@{
-        tools=$vc; bin=$bin; sdk=$sdk; version=$ver
-        compiler=[Diagnostics.FileVersionInfo]::GetVersionInfo("$bin\cl.exe").FileVersion
-        linker=[Diagnostics.FileVersionInfo]::GetVersionInfo("$bin\link.exe").FileVersion
+        profile=$profileId; tools=$vc; bin=$bin; sdk=$sdk; version=$ver
+        compiler=Get-X64Version "$bin\cl.exe"
+        linker=Get-X64Version "$bin\link.exe"
         hashes=[ordered]@{}
     }
-    Assert-WindowsProfile $result
-    $result.hashes['rc.exe'] = Get-Sha "$sdk/bin/$ver/x64/rc.exe"
+    Assert-WindowsProfile $result $profileId $vc
+    $rc = "$sdk\bin\$ver\x64\rc.exe"
+    $result.rcVersion = Get-X64Version $rc
+    # SDK servicing can update the resource compiler's revision within this kit.
+    $family = [regex]::Escape(([version]$ver).ToString(3))
+    if ($result.rcVersion -cnotmatch "\A$family\.[0-9]+(?:\s|\z)") { throw 'Incompatible SDK resource compiler' }
+    $result.hashes['rc.exe'] = Get-Sha $rc
     foreach ($file in 'cl.exe','c1.dll','c1xx.dll','c2.dll','lib.exe','link.exe') {
         $result.hashes[$file] = Get-Sha "$bin/$file"
     }
@@ -191,9 +240,12 @@ function Get-WindowsProfile {
     $result
 }
 
-function Get-NativeProfile {
-    $result = Get-WindowsProfile
+function Get-NativeProfile($profileId) {
+    $result = Get-WindowsProfile $profileId
     $result.vcpkg = Get-VcpkgProfile
+    if ($profileId -ceq 'hosted-windows-2025') {
+        $result.vcpkg.packageOrigin = 'Job installation requires matching fresh build proof in the bootstrap receipt'
+    }
     $result
 }
 

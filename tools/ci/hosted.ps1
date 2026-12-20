@@ -8,6 +8,7 @@ $VcpkgRevision = '1a063e61fef35178469e1f944d9b9cf794e41205'
 $VcpkgToolHash = '7C4019759E715731E068FE689B91E3C95C0DD2D3E64DA80300C0E90CC3CA565B'
 
 function Get-Dispatch($source) {
+    Assert-HostedRunner
     $contacts = Read-Tool git.exe @('show','-s','--no-notes','--format=%ae%n%ce','HEAD')
     $account = "$env:GITHUB_ACTOR_ID+$env:GITHUB_ACTOR@users.noreply.github.com"
     if (!$env:GITHUB_ACTOR -or $env:GITHUB_ACTOR -cne $env:GITHUB_TRIGGERING_ACTOR -or
@@ -23,7 +24,9 @@ function Get-Dispatch($source) {
         $env:GITHUB_WORKFLOW_SHA -cne $env:APPROVED_SHA -or $source.head -cne $env:APPROVED_SHA -or $source.dirty) {
         throw 'Unapproved dispatch or changed checkout'
     }
+    if (!'hosted-windows-2025'.Equals($env:F1TEXT_WINDOWS_PROFILE)) { throw 'Invalid Windows profile for dispatch' }
     [ordered]@{
+        profile=$env:F1TEXT_WINDOWS_PROFILE
         repository=$repoName; event=$env:GITHUB_EVENT_NAME; ref=$ref; approved=$env:APPROVED_SHA
         workflowRef=$env:GITHUB_WORKFLOW_REF; workflowSha=$env:GITHUB_WORKFLOW_SHA; checkout=$source.head
         sha=$env:GITHUB_SHA; runId=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT
@@ -32,10 +35,15 @@ function Get-Dispatch($source) {
     }
 }
 
-function Set-HostedPaths {
-    if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or
+function Assert-HostedRunner {
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or
         !$env:ImageOS -or !$env:ImageVersion -or $PSVersionTable.PSVersion.ToString() -cne '7.6.11' -or
         ![IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP)) { throw 'Unqualified runner' }
+}
+
+function Set-HostedPaths {
+    Assert-HostedRunner
     $env:VCPKG_INSTALLATION_ROOT = $null
     $env:VCPKG_ROOT = Join-Path $env:RUNNER_TEMP 'f1t-vcpkg'
     $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP 'f1t-cargo'
@@ -97,18 +105,19 @@ function Assert-VcpkgEnvironment([string[]]$lines,$windows) {
             $aux = [IO.Path]::GetFullPath("$vc/../../../Auxiliary/VS")
             $netfx = [IO.Path]::GetFullPath("$sdk/../NETFXSDK")
             foreach ($path in $paths) {
-                if ($path.StartsWith("$vc\",[StringComparison]::OrdinalIgnoreCase) -or
-                    $path.StartsWith("$aux\",[StringComparison]::OrdinalIgnoreCase) -or
-                    $path.StartsWith("$netfx\",[StringComparison]::OrdinalIgnoreCase)) { continue }
-                if (!$path.StartsWith("$sdk\$var\$ver\",[StringComparison]::OrdinalIgnoreCase)) {
+                if (!$path.StartsWith("$vc\",[StringComparison]::OrdinalIgnoreCase) -and
+                    !$path.StartsWith("$aux\",[StringComparison]::OrdinalIgnoreCase) -and
+                    !$path.StartsWith("$netfx\",[StringComparison]::OrdinalIgnoreCase) -and
+                    !$path.StartsWith("$sdk\$var\$ver\",[StringComparison]::OrdinalIgnoreCase)) {
                     throw "Competing vcpkg search root in $var"
                 }
+                if ($var -eq 'LIB' -and $path -notmatch '\\x64\\?$') { throw 'Wrong vcpkg LIB architecture' }
             }
         }
     }
     foreach ($path in "$($windows.bin)\cl.exe","$($windows.bin)\link.exe","$sdk\bin\$ver\x64\rc.exe") {
         $suffix = [regex]::Escape([IO.Path]::GetFileName($path))
-        $found = @($lines -match "\\$suffix$" )
+        $found = @($lines -match "(^|[\\/])$suffix$")
         if (!$found.Count -or $found[0] -ne $path) { throw 'Wrong vcpkg tool search order' }
     }
 }
@@ -118,7 +127,8 @@ function Assert-PackageGraph($state) {
         freetype='2.15.0#0/brotli,bzip2,png,zlib'; brotli='1.2.1#0/'; bzip2='1.0.8#6/tool'
         libpng='1.6.59#1/'; zlib='1.4#0/'; 'vcpkg-cmake'='2026-11-09#0/'; 'vcpkg-cmake-config'='2026-07-21#0/'
     }
-    if ($state.packages.Count -ne $expected.Count -or $state.dirty -or $state.revision -cne $VcpkgRevision -or
+    if ($state.triplet -cne 'x64-windows-static' -or $state.packages.Count -ne $expected.Count -or
+        $state.dirty -or $state.revision -cne $VcpkgRevision -or
         $state.hashes['vcpkg.exe'] -cne $VcpkgToolHash) { throw 'Unexpected native inputs' }
     foreach ($name in $expected.Keys) {
         $pkg = $state.packages[$name]
@@ -126,6 +136,43 @@ function Assert-PackageGraph($state) {
         if (!$pkg -or $pkg.arch -cne $arch -or "$($pkg.version)#$($pkg.revision)/$($pkg.features -join ',')" -cne $expected[$name]) {
             throw "Unexpected package $name"
         }
+    }
+}
+
+function Assert-NativeCommands($native,$name,$mode,$lines,$commands) {
+    $bin = $native.bin
+    $tools = @{
+        C_COMPILER="$bin\cl.exe"; AR="$bin\lib.exe"; LINKER="$bin\link.exe"
+        RC_COMPILER="$($native.sdk)\bin\$($native.version)\x64\rc.exe"
+    }
+    if ($lines -match '^CMAKE_CXX_COMPILER:') { $tools.CXX_COMPILER="$bin\cl.exe" }
+    foreach ($tool in $tools.Keys) {
+        $path = $tools[$tool].Replace('\','/')
+        $entries = @($lines -match "^CMAKE_$($tool):")
+        if ($entries.Count -ne 1 -or $entries[0] -ne "CMAKE_$($tool):FILEPATH=$path") {
+            throw "Unexpected $tool for $name $mode"
+        }
+    }
+    # Ninja may print several tools on one line. Remove only the exact
+    # quoted selections, then reject any remaining invocation of these tools.
+    # CMake's RC dependency scanner uses forward slashes for the cl path.
+    $trace = ($commands -join "`n").Replace('/','\')
+    foreach ($tool in 'cl','lib','link','rc') {
+        $path = if ($tool -eq 'rc') { $tools.RC_COMPILER } else { "$bin\$tool.exe" }
+        $other = $trace.Replace('"' + $path + '"','',[StringComparison]::OrdinalIgnoreCase)
+        if ($other -match "(?<![\w.-])$tool\.exe\b" -or ($tool -in 'cl','lib' -and $other.Length -eq $trace.Length)) {
+            throw "Wrong $tool search path in $name $mode"
+        }
+    }
+    $compiles = @($commands -match '\\cl\.exe" ')
+    $crt = if ($mode -eq 'dbg') { 'MTd' } else { 'MT' }
+    $links = @($commands -match '\\link\.exe" ')
+    if (!$compiles.Count -or
+        (($name -eq 'brotli' -or ($name -eq 'bzip2' -and $mode -eq 'rel')) -and !$links.Count)) {
+        throw "Missing build commands $name $mode"
+    }
+    foreach ($line in $compiles) {
+        if ($line -notmatch "\s[-/]$crt\s" -or $line -match '\s[-/]MDd?\s') { throw "Wrong compiler or CRT $name $mode" }
     }
 }
 
@@ -156,27 +203,8 @@ function Get-NativeBuildProof($native) {
             $hashes[$cache] = Get-Sha "$root/$cache"
             $hashes[$log] = Get-Sha "$root/$log"
             $lines = Get-Content -LiteralPath "$root/$cache"
-            $bin = $native.bin
-            $tools = @{
-                C_COMPILER="$bin\cl.exe"; AR="$bin\lib.exe"; LINKER="$bin\link.exe"
-                RC_COMPILER="$($native.sdk)\bin\$($native.version)\x64\rc.exe"
-            }
-            if ($lines -match '^CMAKE_CXX_COMPILER:') { $tools.CXX_COMPILER="$bin\cl.exe" }
-            foreach ($tool in $tools.Keys) {
-                $path = $tools[$tool].Replace('\','/')
-                if ("CMAKE_$($tool):FILEPATH=$path" -notin $lines) { throw "Unexpected $tool for $name $mode" }
-            }
             $commands = Get-Content -LiteralPath "$root/$log"
-            $compiles = @($commands -match '\\cl\.exe" ')
-            $crt = if ($mode -eq 'dbg') { 'MTd' } else { 'MT' }
-            $links = @($commands -match '\\link\.exe" ')
-            if (!$compiles.Count -or !($commands -like "*$bin\lib.exe*") -or
-                (($name -eq 'brotli' -or ($name -eq 'bzip2' -and $mode -eq 'rel')) -and !$links.Count) -or
-                ($links -notlike "*$bin\link.exe*")) { throw "Missing build commands $name $mode" }
-            foreach ($line in $compiles) {
-                if (!$line.Contains("$bin\cl.exe",[StringComparison]::OrdinalIgnoreCase) -or
-                    $line -notmatch "\s[-/]$crt\s" -or $line -match '\s[-/]MDd?\s') { throw "Wrong compiler or CRT $name $mode" }
-            }
+            Assert-NativeCommands $native $name $mode $lines $commands
         }
     }
     $hashes
@@ -200,7 +228,7 @@ function Enter-HostedGate {
         ($setup.steps.name -join ',') -cne 'rust,fetch,offline,init,ports,checkout,environment,install' -or
         !$setup.sessionQuery -or !$setup.emptyTree) { throw 'Setup evidence mismatch' }
     Assert-VcpkgCheckout $env:VCPKG_ROOT
-    $native = Get-NativeProfile
+    $native = Get-NativeProfile $dispatch.profile
     if ((Get-Json $setup.native) -cne (Get-Json $native) -or
         (Get-Json $setup.build) -cne (Get-Json (Get-NativeBuildProof $native)) -or
         (Get-Json $setup.rust) -cne (Get-Json (Get-RustProfile))) { throw 'Changed native or Rust inputs' }
@@ -211,7 +239,7 @@ function Write-BootstrapSummary($setup) {
     $native = $setup.native
     $state = $native.vcpkg
     Write-Host "Session query succeeded. Source $($setup.source.digest) Rust $($setup.rust.toolchain)"
-    Write-Host "MSVC $($native.compiler) linker $($native.linker) SDK $($native.version) $($state.triplet)"
+    Write-Host "Profile $($native.profile) MSVC $($native.compiler) linker $($native.linker) SDK $($native.version) $($state.triplet)"
     Write-Host "vcpkg $($state.revision) tool $($state.hashes['vcpkg.exe']) build records $(Get-TextHash (Get-Json $setup.build))"
     foreach ($name in $state.packages.Keys) {
         $pkg = $state.packages[$name]
@@ -240,10 +268,8 @@ function Confirm-HostedTooling($setup) {
 }
 
 function Confirm-HostedCore($setup) {
-    $core = Import-Core (Get-OnlyAttempt core)
-    Assert-Source $setup.source $core.source
-    if ((Get-Json $setup.native) -cne (Get-Json $core.native) -or
-        (Get-Json $setup.rust) -cne (Get-Json $core.rust)) { throw 'Core used different dependencies' }
+    $core = Import-Core (Get-OnlyAttempt core) $setup
+    Write-Host "Core profile $($core.native.profile) native SHA256=$($core.nativeDigest)"
     foreach ($step in $core.steps) { Write-Host "$($step.name) exit=$($step.exit)" }
     Write-Host "Debug $($core.tests.debug.passed) release $($core.tests.release.passed) source $($core.source.digest)"
     Write-Host "Core exit=0 executable SHA256=$($core.artifact.sha256) bytes=$($core.artifact.size) Desktop NOT RUN"

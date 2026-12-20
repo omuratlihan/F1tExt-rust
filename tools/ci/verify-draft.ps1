@@ -82,7 +82,7 @@ $steps = @(
     @{ name='Verify tooling'; 'timeout-minutes'=5
        run='2D7D4DD5F3B859DB8A00EFE42EDD15FB12C9A61C03B8D2029DCD88C2681D7A9A' }
     @{ name='Verify Core'; 'timeout-minutes'=60
-       run='1158DF99F6F2C605816C6A7EB862A651B2FC3F0954166D1CAA89990798C12069' }
+       run='72CE55218294DE96BE6B2FC08B13CA227D5FF600776A9DD32DD5C9A880F1E8D1' }
 )
 Assert-Node $stream.Documents[0].RootNode @{
     name=$name
@@ -93,7 +93,7 @@ Assert-Node $stream.Documents[0].RootNode @{
     concurrency=@{ group='f1text-windows-core'; 'cancel-in-progress'='false' }
     defaults=@{ run=@{ shell='pwsh' } }
     jobs=@{ core=@{ name=$name; 'runs-on'='windows-2025'; 'timeout-minutes'=120
-        env=@{ APPROVED_SHA='${{ inputs.approved_sha }}' }; steps=$steps } }
+        env=@{ F1TEXT_WINDOWS_PROFILE='hosted-windows-2025'; APPROVED_SHA='${{ inputs.approved_sha }}' }; steps=$steps } }
 } 'workflow'
 
 # Pin the extracted setup and receipt checks too. Normalize checkout line endings only.
@@ -107,10 +107,13 @@ function Assert-CiHelper([string]$file,[string]$expected) {
         throw 'Unreviewed CI helper'
     }
 }
-Assert-CiHelper "$PSScriptRoot/hosted.ps1" '0378D5EFC8A191A50B951CA51BB450EB6049C95834394646DA5882DD47C66D58'
-Assert-CiHelper "$PSScriptRoot/bootstrap.ps1" 'A58F89DAB06F51E77BE7D61FFA0FB841F128184342053F3F838496ADFADE8646'
+Assert-CiHelper "$PSScriptRoot/hosted.ps1" '705AA6306E853D16447FDD898279B0A83047F9090C2AB18C5B2E96B427100BAE'
+Assert-CiHelper "$PSScriptRoot/bootstrap.ps1" '5D477E244B3F6CC3AD2E6B117B82FBEA2AA4882292FF05F4F08DE566508F4DBA'
 Assert-CiHelper "$PSScriptRoot/prepare.ps1" 'A9AFBCA863BADA104BABD84E26DE7F96623814A28B5F26A391994569D2278958'
-Assert-CiHelper "$PSScriptRoot/diagnostics.ps1" '2C69C2772FC089E1CC246F8434EC4E379156BAF346F4886ED3308E70B49F4FB2'
+Assert-CiHelper "$PSScriptRoot/diagnostics.ps1" '25B71527F367E1BB53DC75691AE07D3FC452B7DF2F680EA469E44B5C76978532'
+Assert-CiHelper "$repo/scripts/lib/core.ps1" 'F491C62A6854F4F9B7873D108ADD12AFC2CCEE2D55041726F917113F7EA76759'
+Assert-CiHelper "$repo/scripts/lib/toolchain.ps1" '461020CBC397A83488E3EB8B10A6DFE1A2BC5BFA2CFB8AEB792FEC2415E963EE'
+Assert-CiHelper "$repo/scripts/verify-local.ps1" '916DF83EA3DCBD6780C18059EDE66815EE7FDC1BB7E56B6FA31A66DFDD3F2FAA'
 
 # Parse referenced files without loading any application or build code.
 $required = @{

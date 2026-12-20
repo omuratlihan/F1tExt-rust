@@ -25,6 +25,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 120
     env:
+      F1TEXT_WINDOWS_PROFILE: hosted-windows-2025
       APPROVED_SHA: ${{ inputs.approved_sha }}
     steps:
       - name: Check dispatch before checkout
@@ -108,7 +109,7 @@ jobs:
             . ./tools/ci/hosted.ps1
             $setup = Enter-HostedGate
             Confirm-HostedTooling $setup
-            pwsh -NoProfile -File scripts/verify-local.ps1 -Suite Core *> "$env:RUNNER_TEMP/core.log"
+            pwsh -NoProfile -File scripts/verify-local.ps1 -Suite Core -HostedCore *> "$env:RUNNER_TEMP/core.log"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             Confirm-HostedCore $setup
           } catch { throw 'Core verification failed' }

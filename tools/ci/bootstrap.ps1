@@ -43,12 +43,13 @@ function Invoke-Bootstrap {
     Start-SetupStage 'dispatch'
     $run.dispatch = Get-Dispatch $run.source
     $run.stage = 'MSVC and SDK preflight'
-    Start-SetupStage 'msvc.sdk'
-    try { $windows = Get-WindowsProfile }
+    $policy = Get-WindowsPolicy $run.dispatch.profile
+    Start-SetupStage 'msvc.sdk' "profile=$($policy.id)"
+    try { $windows = Get-WindowsProfile $policy.id }
     catch {
         $problem = $_
-        $profileHint = 'expected MSVC 14.52.37025 cl 19.52.37029.0 link 14.52.37029.0 SDK 10.0.26100.0'
-        if ($setupTrace.tag) { try { $profileHint += " $(Get-CompilerHint)" } catch {} }
+        $profileHint = "profile=$($policy.id) expected MSVC $($policy.toolset) cl $($policy.compiler) link $($policy.linker) SDK $($policy.sdk)"
+        if ($setupTrace.tag) { try { $profileHint += " $(Get-CompilerHint $policy)" } catch {} }
         Stop-SetupStage $problem $profileHint
         throw
     }
@@ -108,8 +109,8 @@ function Invoke-Bootstrap {
     Start-SetupStage 'vcpkg.packages'
     Assert-VcpkgCheckout $root
     $run.stage = 'fresh build records and package verification'
-    $run.native = Get-NativeProfile
-    if ((Get-Json (Get-WindowsProfile)) -cne (Get-Json $windows)) { throw 'Windows profile changed' }
+    $run.native = Get-NativeProfile $policy.id
+    if ((Get-Json (Get-WindowsProfile $policy.id)) -cne (Get-Json $windows)) { throw 'Windows profile changed' }
     Start-SetupStage 'vcpkg.abi'
     $run.build = Get-NativeBuildProof $run.native
     Assert-Source $run.source (Get-Source)

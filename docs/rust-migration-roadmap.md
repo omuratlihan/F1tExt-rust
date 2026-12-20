@@ -174,7 +174,11 @@ owner approvals.
 The [manual candidate](ci/local-draft-contract.md) replaces the inert draft.
 Default-branch registration passed. The first hosted preparation failed before
 Core. [Phase 2D.1](phase2d.1-bootstrap-diagnostics.md) improves diagnostics.
-A new run needs approval for the exact successor. Keep Desktop separate.
+The second run exposed a compiler and linker revision mismatch before
+native acquisition. [Phase 2D.3](phase2d.3-hosted-msvc-compatibility.md)
+keeps the local pin and defines one separately gated hosted pair. The next
+qualification requires approval for the reviewed successor SHA. Keep
+Desktop and further Stats extraction separate.
 
 ## 3. Separate the smallest shared core
 

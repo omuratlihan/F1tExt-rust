@@ -5,11 +5,13 @@
 The maintained candidate is on `ci/f1text-hosted-core`. [PR #1](https://github.com/omuratlihan/F1tExt-rust/pull/1)
 registered this workflow path on main. The first approved run failed during
 setup. Its authorization is spent. [Phase 2D.1](../phase2d.1-bootstrap-diagnostics.md)
-covers a development push only. A new run requires approval for its exact SHA. The [Phase 2B draft](https://github.com/omuratlihan/F1tExt-rust/blob/2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4/docs/ci/drafts/windows-core.draft.yml.txt)
+introduced the diagnostics used in the second run. The second authorization
+is also spent. [Phase 2D.3](../phase2d.3-hosted-msvc-compatibility.md)
+separates the observed Windows profile. A new run needs approval for its exact SHA. The [Phase 2B draft](https://github.com/omuratlihan/F1tExt-rust/blob/2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4/docs/ci/drafts/windows-core.draft.yml.txt)
 and its [local results](../phase2b-local-ci-draft.md) remain historical.
 The old draft path now points here. The two validator filenames are retained.
 
-## First-run boundary
+## Single-run boundary
 
 1. Review the workflow, scripts, application and dependencies together. Record
    the exact approved source **S** and operator out of band. Verify current
@@ -64,9 +66,21 @@ A diagnostic match classifies text and cannot prove a remote root cause.
 lists VS Enterprise 18.13.12503.80, SDK 10.0.26100.0, PowerShell 7.6.11
 and rustup 1.29.3. The label is mutable. A runtime component version cannot
 confirm the compiler. Require one 14.52.37025 toolset after deduplicating
-registered and standard on-disk locations. Check Hostx64/x64 cl 19.52.37029.0,
-link 14.52.37029.0, headers, static libraries and SDK tools before compiling.
-No compatibility fallback. See [discovery](../../scripts/lib/toolchain.ps1).
+registered and standard on-disk locations. Require SDK 10.0.26100.0,
+x64 binaries, headers and static libraries. [Discovery](../../scripts/lib/toolchain.ps1)
+requires the following exact file versions. Missing or mixed pairs fail.
+
+| Policy | cl.exe | link.exe | Selection |
+| --- | --- | --- | --- |
+| `local` | 19.52.37029.0 | 14.52.37029.0 | Normal local entry point |
+| `hosted-windows-2025` | 19.52.37032.0 | 14.52.37032.0 | Fixed job policy after runner, Git, operator and dispatch checks |
+
+The hosted pair was observed in [run 2](https://github.com/omuratlihan/F1tExt-rust/actions/runs/50580270225)
+and remains unqualified. The job sets `F1TEXT_WINDOWS_PROFILE` as a fixed
+assertion. There is no dispatch input for choosing a profile. The Core
+child requires `-HostedCore` and independently verifies the current
+dispatch and sealed bootstrap and tooling receipts before starting Cargo.
+Keep the local shell free of CI markers. There is no fallback between profiles.
 
 [Bootstrap](../../tools/ci/bootstrap.ps1) requires a real, successful
 [GetLastInputInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo)
@@ -107,7 +121,7 @@ The final commands are the existing entry points in separate processes.
 
 ```powershell
 pwsh -NoProfile -File scripts/test-verification.ps1
-pwsh -NoProfile -File scripts/verify-local.ps1 -Suite Core
+pwsh -NoProfile -File scripts/verify-local.ps1 -Suite Core -HostedCore
 ```
 
 Core uses a fresh target, locked offline Cargo, strict Clippy, formatting,
@@ -119,7 +133,7 @@ Keep the local Desktop evidence linked only to its original executable.
 ## Local policy tests
 
 Reuse the two [Phase 2B tools and verified hashes](../phase2b-local-ci-draft.md)
-in a read-only tool directory. Supply a new ignored `.local-artifacts/phase2d-<id>`
+in a read-only tool directory. Supply a new ignored `.local-artifacts/phase2d3-<id>`
 directory as `$evidence`. No YAML command is executed by validation.
 
 ```powershell

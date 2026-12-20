@@ -88,11 +88,36 @@ function Get-CoreCommands {
     }
 }
 
-function Invoke-Core {
+function Get-CoreProfile($bootstrap) {
+    if ($null -eq $bootstrap) {
+        if ($env:GITHUB_ACTIONS -or (Test-Path Env:F1TEXT_WINDOWS_PROFILE)) { throw 'Missing hosted Core gate' }
+        return 'local'
+    }
+    if (!'hosted-windows-2025'.Equals($bootstrap.dispatch.profile) -or
+        !$bootstrap.dispatch.profile.Equals($env:F1TEXT_WINDOWS_PROFILE)) { throw 'Invalid Windows profile for hosted Core' }
+    $bootstrap.dispatch.profile
+}
+
+function Assert-CoreInputs($record,$bootstrap) {
+    $profileId = Get-CoreProfile $bootstrap
+    if (!$profileId.Equals($record.native.profile)) { throw 'Core profile mismatch' }
+    if ($null -ne $bootstrap) {
+        Assert-Source $bootstrap.source $record.source
+        if ($record.bootstrapId -cne $bootstrap.id -or
+            (Get-Json $bootstrap.native) -cne (Get-Json $record.native) -or
+            (Get-Json $bootstrap.rust) -cne (Get-Json $record.rust)) { throw 'Core used different dependencies' }
+    }
+}
+
+function Invoke-Core($bootstrap) {
     try {
+        $profileId = Get-CoreProfile $bootstrap
         $run.source = Get-Source
         $run.rust = Get-RustProfile
-        $run.native = Get-NativeProfile
+        $run.native = Get-NativeProfile $profileId
+        if ($null -ne $bootstrap) { $run.bootstrapId = $bootstrap.id }
+        Assert-CoreInputs $run $bootstrap
+        Write-Host "Windows profile $profileId cl=$($run.native.compiler) link=$($run.native.linker) SDK=$($run.native.version)"
         $run.nativeDigest = Get-TextHash (Get-Json $run.native)
         if (Test-Path -LiteralPath "$Repo/.cargo/config","$Repo/rust-toolchain" | Where-Object { $_ }) {
             throw 'Unexpected legacy Cargo or Rust configuration'
@@ -103,7 +128,8 @@ function Invoke-Core {
         $buildEnv = Get-BuildEnvironment $run.rust $run.native $run.targetDir
         $run.target = $Target
         $run.freshTarget = $true
-        $run.reuse = 'local crate cache and installed native dependencies'
+        $run.reuse = if ($null -eq $bootstrap) { 'local crate cache and installed native dependencies' }
+                     else { 'job-owned Cargo cache and verified bootstrap libraries' }
         $run.newFiles = @(Assert-DeliveryText)
     } catch { throw "BLOCKED preflight $($_.Exception.Message)" }
 
@@ -131,7 +157,7 @@ function Invoke-Core {
     }
     $run.after = Get-Source
     Assert-Source $run.source $run.after
-    if ($run.source.status -cne $run.after.status -or (Get-Json (Get-NativeProfile)) -cne (Get-Json $run.native) -or
+    if ($run.source.status -cne $run.after.status -or (Get-Json (Get-NativeProfile $profileId)) -cne (Get-Json $run.native) -or
         (Get-Json (Get-RustProfile)) -cne (Get-Json $run.rust)) { throw 'Checkout, native or compiler inputs changed' }
     Assert-Binary $run.artifact $run.artifact.path
     Assert-Binary $run.artifact "$dir/candidate/f1t-rust.exe"
@@ -145,8 +171,11 @@ function Assert-CurrentCore($core) {
     Assert-Binary $core.artifact "$candidate/f1t-rust.exe"
 }
 
-function Import-Core([string]$id) {
+function Import-Core([string]$id,$bootstrap=$null) {
     $core = Import-Attempt $id core
+    Assert-CoreInputs $core $bootstrap
+    $policy = Get-WindowsPolicy $core.native.profile
+    Assert-WindowsProfile $core.native $policy.id (Resolve-Toolset @(Find-VisualStudio) $policy)
     Assert-StepRecords $core
     Assert-Source $core.source $core.after
     Assert-CurrentCore $core

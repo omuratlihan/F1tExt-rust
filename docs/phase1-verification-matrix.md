@@ -89,6 +89,13 @@ The first hosted bootstrap failed and Core was skipped. On changes to the
 status, redaction, failure containment and sealed receipt import. Preserve
 the Phase 3 Desktop evidence only for its original binary.
 
+[Phase 2D.3](phase2d.3-hosted-msvc-compatibility.md) follows the second
+hosted failure at the compiler and linker version check. On toolchain
+changes, test both exact pairs, mixed versions, ambiguous paths, incomplete
+SDKs, runner and operator guards, native provenance and receipt import in
+the Core child. Run local Core with the local pair. A simulated hosted pair
+cannot qualify a runner, its SDK, a native build or Desktop.
+
 The longer reliability repeats below are for relevant changes.
 
 1. Start with a clean local Windows x64 MSVC checkout. Pin the approved Rust toolchain, MSVC, SDK, vcpkg revision, static FreeType triplet and CRT flag. Check lockfile and source manifests before and after the build. Use approved cached dependencies offline. Reject lock drift or changed graphics inputs without review.

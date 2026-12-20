@@ -6,8 +6,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/../..")
 $base = (Get-Item -LiteralPath $EvidenceRoot).FullName
-if ([IO.Path]::GetRelativePath($repo,$base) -notmatch '^\.local-artifacts\\phase2d-[a-z0-9-]+$') {
-    throw 'Use an ignored .local-artifacts/phase2d-* directory'
+if ([IO.Path]::GetRelativePath($repo,$base) -notmatch '^\.local-artifacts\\phase2d3?-[a-z0-9-]+$') {
+    throw 'Use an ignored .local-artifacts/phase2d-* or phase2d3-* directory'
 }
 $tools = (Get-Item -LiteralPath $ToolDirectory).FullName
 $verify = "$PSScriptRoot/verify-draft.ps1"
@@ -47,9 +47,12 @@ Test-Case job-write '    runs-on:' "    permissions: { contents: write }`n    ru
 Test-Case token 'persist-credentials: false' 'persist-credentials: true' 'Unexpected value'
 Test-Case branch '${{ github.sha }}' 'main' 'Unexpected value'
 Test-Case mutable '3d3c42e5aac5ba805825da76410c181273ba90b1' 'v7' 'Unexpected value'
-Test-Case runner 'windows-2025' 'self-hosted' 'Unexpected value'
+Test-Case runner 'runs-on: windows-2025' 'runs-on: self-hosted' 'Unexpected value'
 Test-Case timeout 'timeout-minutes: 120' 'timeout-minutes: 360' 'Unexpected value'
 Test-Case upload '    steps:' "    steps:`n      - uses: actions/upload-artifact@v4`n        with: { path: '**' }" 'Unexpected steps'
+Test-Case local-profile 'F1TEXT_WINDOWS_PROFILE: hosted-windows-2025' 'F1TEXT_WINDOWS_PROFILE: local' 'Unexpected value'
+Test-Case missing-profile "      F1TEXT_WINDOWS_PROFILE: hosted-windows-2025`n" '' 'Unexpected keys'
+Test-Case unguarded-core ' -HostedCore' '' 'Unreviewed commands'
 Test-Case desktop '-Suite Core' '-Suite All' 'Unreviewed commands'
 Test-Case ignored '      - name: Verify Core' "      - name: Verify Core`n        continue-on-error: true" 'Unexpected keys'
 Test-Case skipped '      - name: Verify tooling' "      - name: Verify tooling`n        if: false" 'Unexpected keys'
@@ -69,7 +72,7 @@ Test-Case second-job 'jobs:' "jobs:`n  extra: {}" 'Unexpected keys'
 Test-Case cache '    steps:' "    steps:`n      - uses: actions/cache@v4" 'Unexpected steps'
 
 # A syntactically valid edit to the dependency acquisition command must fail closed.
-$copy = (New-Item -ItemType Directory -Path "$dir/helpers").FullName
+$copy = (New-Item -ItemType Directory -Path "$dir/helpers/tools/ci").FullName
 foreach ($name in 'hosted','bootstrap','prepare','diagnostics','verify-draft') {
     Copy-Item -LiteralPath "$PSScriptRoot/$name.ps1" -Destination $copy
 }
@@ -86,6 +89,14 @@ foreach ($name in 'prepare','diagnostics') {
     Add-Content -LiteralPath "$copy/$name.ps1" -Value 'Write-Host unreviewed'
     Test-Case "unreviewed-$name" '' '' 'Unreviewed CI helper'
     Copy-Item -LiteralPath "$PSScriptRoot/$name.ps1" -Destination $copy
+}
+$shared = (New-Item -ItemType Directory -Path "$dir/helpers/scripts/lib").Parent.FullName
+$names = 'lib/core','lib/toolchain','verify-local'
+foreach ($name in $names) { Copy-Item -LiteralPath "$repo/scripts/$name.ps1" -Destination "$shared/$name.ps1" }
+foreach ($name in $names) {
+    Add-Content -LiteralPath "$shared/$name.ps1" -Value 'Write-Host unreviewed'
+    Test-Case "unreviewed-$([IO.Path]::GetFileName($name))" '' '' 'Unreviewed CI helper'
+    Copy-Item -LiteralPath "$repo/scripts/$name.ps1" -Destination "$shared/$name.ps1"
 }
 $verify = "$PSScriptRoot/verify-draft.ps1"
 

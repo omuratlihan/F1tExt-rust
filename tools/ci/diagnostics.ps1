@@ -12,6 +12,10 @@ function Get-SetupHint([string]$text) {
         'Unexpected working tree' { return 'Git top level differs from script root' }
         'Unexpected native package inventory' { return 'expected 7 native lists and 12 package records' }
         'Need one VS x64 toolset' { return 'missing or ambiguous MSVC toolset' }
+        'Invalid Windows profile' { return 'missing or wrong hosted Windows profile' }
+        'Expected x64 Windows tool' { return 'wrong architecture for Windows tool' }
+        'Incompatible SDK resource compiler' { return 'incompatible SDK resource compiler' }
+        'Refusing redirected input' { return 'redirected input or tool' }
         'Unqualified compiler' { return 'compiler linker or SDK version mismatch' }
         'Unexpected (package|native inputs)|Missing or ambiguous|ABI or version mismatch' { return 'native package graph or version mismatch' }
         '^git (rev-parse|status)$' { return 'Git source recheck failed' }
@@ -109,21 +113,18 @@ function Stop-SetupStage($problem,[string]$detail='') {
 }
 
 # Reinspect only on a failed discovery. Never include installation paths.
-function Get-CompilerHint {
-    $candidates = @(Find-VisualStudio | Sort-Object -Unique | ForEach-Object {
-        $bin = "$_/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64"
-        if (Test-Path -LiteralPath "$bin/cl.exe" -PathType Leaf) { $bin }
-    })
+function Get-CompilerHint($policy) {
+    $candidates = @(Get-ToolsetCandidates @(Find-VisualStudio) $policy)
     $details = "matching-directories=$($candidates.Count)"
     $sdkRoot = [Environment]::GetFolderPath('ProgramFilesX86') + '\Windows Kits\10'
-    $rc = Test-Path -LiteralPath "$sdkRoot/bin/10.0.26100.0/x64/rc.exe" -PathType Leaf
+    $rc = Test-Path -LiteralPath "$sdkRoot/bin/$($policy.sdk)/x64/rc.exe" -PathType Leaf
     $details += " SDK-rc-present=$rc"
     if ($candidates.Count -eq 1) {
         foreach ($tool in 'cl','link') {
-            $item = "$($candidates[0])/$tool.exe"
+            $item = "$($candidates[0])/bin/Hostx64/x64/$tool.exe"
             $version = 'missing'
             if (Test-Path -LiteralPath $item) {
-                $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($item).FileVersion
+                try { $version = Get-X64Version $item } catch { $version = 'unknown' }
                 if ($version -cnotmatch '^\d{1,5}(\.\d{1,5}){2,3}$') { $version = 'unknown' }
             }
             $details += " observed-$tool=$version"
