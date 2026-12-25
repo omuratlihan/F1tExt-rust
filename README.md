@@ -57,6 +57,13 @@ Space to activate a focused button.
 - The capture preference shows the request and what Windows could verify.
   Recording may still be possible. Client maintenance can close League and
   Riot processes. Finish your session before using it.
+- Draft lookups require a current game and explicit visibility. A missing
+  name can mean the client withheld that information. External team search
+  sends visible Riot IDs and the region to the chosen site. They can remain
+  in browser history.
+- Dodge may close a private lobby. The refund action targets the first
+  purchase returned by the store, which may be different from the latest
+  one. Keep account actions offline during this review.
 
 <details>
 <summary>Lobby, Draft and postgame</summary>
@@ -99,6 +106,8 @@ data and account actions against [Riot's third-party application rules](https://
 [general policies](https://developer.riotgames.com/policies/general) and
 [League Client guidance](https://developer.riotgames.com/docs/lol).
 Registration, approval and live compatibility have not been verified.
+The [feature and data inventory](docs/release-review.md) records the
+operations to withhold, including automated choices and account changes.
 
 ## Build and check the source
 
@@ -126,6 +135,9 @@ executable as an offline smoke test.
 
 Copyright © 2026 F1tExt-rust contributors. AI tools assisted with development
 and documentation.
+
+F1tExt is based in part on the work of the [FreeType Team](https://freetype.org/).
+Portions are copyright © 1996–2026 The FreeType Project.
 
 F1tExt is independent of Riot Games. Riot Games does not endorse F1tExt, and
 the views expressed here belong to the contributors. They do not represent

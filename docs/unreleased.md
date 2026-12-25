@@ -12,6 +12,11 @@
 - **Game** follows the active phase. The lobby, champion select and postgame
   panels remain directly accessible. Builds and runes stay available in all
   three. Reports require a deliberate selection and submission.
+- **Draft privacy** requires explicit visibility and a consistent roster
+  before teammate lookup. Scout results clear when the draft changes or
+  the current state becomes unavailable. Clients that omit the game ID
+  or visibility information can show fewer names. The team search help
+  explains what goes to a third-party site.
 - **Builds and runes** shows the names marked for deletion, including
   hidden matches and manually named pages that fit the import rule. A changed
   or ambiguous entry needs review before it can be removed.
@@ -21,6 +26,8 @@
 - **Safety** checks player and room identity again before sensitive actions.
   An acknowledgement does not guarantee a changed state. Ambiguous outcomes
   must be checked in the client before any further action.
+  The Dodge and refund prompts explain the private-room fallback and the
+  first-listed purchase rule. Unknown startup options now fail closed.
 - **Rendering** uses denser common Latin glyphs and retains the rest of the
   atlas. The first start after upgrading can rebuild the local font cache.
   DX11 and OpenGL use matching clip boundaries at fractional scales.
@@ -29,8 +36,8 @@
 
 This work has no new public version. Do not substitute the earlier release or
 its test results for this build. Offscreen examples use synthetic data.
-Review existing automation, account actions, League Client API use, registration
-and redistribution obligations. Confirm both renderers on an isolated Windows
+Review [automation, account actions, League Client API use, registration
+and redistribution obligations](release-review.md). Confirm both renderers on an isolated Windows
 desktop, monitor transitions, recording behavior, idle performance and
 authorized real-client compatibility. Windows capture exclusion is best effort.
 No anti-cheat safety claim is made.

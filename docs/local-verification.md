@@ -25,6 +25,11 @@ pwsh -NoProfile -File scripts/verify-offscreen.ps1 -CoreId $core
 pwsh -NoProfile -File scripts/test-distribution.ps1 -CoreId $core
 ```
 
+Keep the original checkout, target, Cargo home and native inputs available
+in the same shell environment. Later imports recheck compiler path mappings.
+For a separate private review of source inputs, see
+[source staging](#source-staging).
+
 Read [Desktop coordination](#desktop-coordination) before any interactive
 command. Only after independent reservation and the documented preflight
 should you continue with the same Core ID.
@@ -37,8 +42,8 @@ Get-ChildItem ".local-artifacts/$desktop/evidence" -Recurse -Filter *.png
 
 Review the generated images before packaging. Examine the Stats reference, results,
 unsupported and stale states, dialogs, checkmarks, enabled levels, capture uncertainty,
-and restored controls. Check countdown activity and expiry using each draft
-fixture's two sample records. Compare the same visible controls across renderers.
+and restored controls. Check countdown activity and expiry against the active
+sample and both quiet samples. Compare the same controls across renderers.
 Stop and retain evidence for an unreadable or incorrect result. Only after review
 confirm the images and probe the extracted executable with the supported fixture.
 
@@ -102,13 +107,21 @@ Fields are `schema` = `desktop-reservation/1`, `project` = `F1tExt`, `machine`
 (local machine name), numeric `session` and `foregroundPid`, `exclusive` = true,
 `environment` = `GUEST NATIVE`, `SANDBOX` or `HOST NATIVE`, and integer
 `start` and `expires` in Unix seconds UTC (maximum two hours). On a shared host
-`cooperating` must also be true after independent agreement with Grind Nations
-and any other automation. Unknown activity blocks the run.
+`cooperating` must also be true after independent agreement with everyone
+sharing the session, including Grind Nations and Stockfish Overlay when present.
+Unknown activity blocks the run.
+
+Run `pwsh -NoProfile -NonInteractive -File scripts/test-desktop-readiness.ps1`
+to inspect the prerequisites without taking the lease, launching a fixture
+or sending input. Exit 2 indicates a block. Even exit 0 only describes a
+snapshot. It grants no permission. Process names cannot identify every
+agent or script. Desktop repeats the checks, including before launching a
+child and immediately before acting on a verified target.
 
 Both projects should acquire `Global\AI-Desktop-Test-Coordinator` without
 waiting and atomically create `lease.json` in the same directory. Hold both
 until cleanup. The file records project, PID, machine, session and expiry.
-Normal cleanup checks the file and removes it before unlocking. If interrupted,
+Successful cleanup removes the owned file before unlocking. If interrupted,
 the file remains to block reuse until the coordinator verifies the parent and
 all fixtures have exited and archives the old record. Never replace a leftover
 file or steal a live lease. Stop on changed authorization,
@@ -144,6 +157,9 @@ clicks. No running verifier can establish cooperation on its own.
   triplet and registry records. Populate a separate Cargo cache with the locked
   sources for this target before verification. Reuse the existing installation
   when ready. Never switch or rebuild a shared checkout to make a check pass.
+  Retain independent native build evidence for an empty installation tree,
+  verified inputs, compiler commands and both static runtime modes. Core
+  records the observed inputs separately from this producer evidence.
 
 ## What the gates check
 
@@ -171,6 +187,8 @@ to the filename. A forced include keeps the native assertion handler, line
 and expression while substituting a public component name for the source
 path. Core verifies those compile inputs. It scans the release binary for
 private roots and credential patterns as UTF-8 and both UTF-16LE alignments.
+More specific source paths take precedence when the Cargo cache or target
+directory is inside the checkout.
 Trust in local tools, upstream crates, global Cargo
 configuration and the Windows machine is assumed. No clean-machine, air-gap or
 byte-for-byte rebuild claim follows from a pass.
@@ -189,11 +207,26 @@ required for each pointer message. Minimized intervals instead require matching
 state and zero presentations. Unexpected interference invalidates the attempt.
 There is no automatic click or run retry.
 
-The 16 groups cover the Phase 1 fixtures, rejected command combinations, real
-minimize/restore, simulated scale and zero size, worker and timer behavior,
-cache corruption and two 30-second continuous samples per invalid state and
-renderer. The stronger preference and DPI sequences also check ordered input
-receipts, active down, release location, visible checkmarks and file preservation.
+The 17 groups expect 69 bounded child runs and 211 images. The original
+16 cover the Phase 1 fixtures, rejected command combinations, real
+minimize/restore, simulated scale and zero size, worker and timer behavior
+and cache corruption. The additional Stats group drives rank and history
+on both backends. Check loading, stale rejection, retry, detail selection
+and reordering against the finite response plan. The preference, Stats and
+DPI sequences compare posted and received input. Check visible focus,
+mouse release location, checkmarks and preservation of local files.
+
+Each renderer has four timed restore cycles, two visible idle intervals of
+at least three seconds, and two continuous-mode intervals of at least 30
+seconds for each invalid surface (minimized and simulated zero). Each of
+these idle or invalid intervals records seven samples of cumulative process
+CPU, working set and private bytes. Review deltas with the associated
+presentation and worker counters. Startup and restore observations bound
+time until the driver sees a first-present trace. They include polling and
+driver overhead. They cannot establish GPU completion or prove a leak.
+Native 120 DPI is 125%. Other simulated values do not exercise a physical
+monitor transition. Leave unavailable hardware cases open.
+
 Controls and server outcomes are synthetic. There is no live client, provider
 or native capture-setting test. See the [remaining verification matrix](phase1-verification-matrix.md).
 
@@ -240,8 +273,10 @@ before reporting success. Rehearsal receipts cannot be passed to the package
 or artifact verifier. Neither the test nor the archive authorizes distribution.
 
 Both paths include the verified executable, project and ImGui licenses,
-instructions, sanitized provenance, `components.json` and a combined notice
-file, plus the inventory of these seven files. The component list uses Cargo
+instructions, sanitized provenance, `components.json`, a combined notice
+file and `RUST-LIBRARY-COPYRIGHT.html`, plus the inventory of these eight
+files. The Rust copyright report and license texts must match the release
+and compiler revision. The component list uses Cargo
 compiler records, including build-time tools. It reads the locally cached
 crates.io archives only after matching their locked checksums. Keep the
 original registry cache and vcpkg copyright files. Source headers cover the
@@ -259,6 +294,28 @@ The import checks the recorded gate observations, process and image evidence
 and raw file hashes. It relies on the original runner for the individual UI
 assertions. Run the smoke check alone. It has its own isolated working directory
 and timeout and does not acquire the interactive driver's mutex.
+
+### Source staging
+
+`pwsh -NoProfile -File scripts/stage-source.ps1 -CoreId $core` creates a
+separate private `PRIVATE-SOURCE-REVIEW.zip`. It requires a clean Core and
+the original locked crate cache, a clean matching vcpkg checkout with
+its cached source archives, and `.local-artifacts/rust-src-1.100.1.tar.xz`.
+Use the `rust-src` component's `xz_url` and `xz_hash` from the installed
+toolchain's `lib/rustlib/multirust-channel-manifest.toml`.
+Check the component checksum in the manifest against the pin in
+[the staging helper](../scripts/lib/source.ps1). The helper makes no
+downloads. Preserve upstream archives intact.
+
+The script hashes the project inputs against Core, reads selected documents
+and notices from their Git revisions and verifies compiled crate archives
+against `Cargo.lock`. Native sources, ports, triplets and build scripts are
+checked against SPDX and ABI records. It scans decoded manifest metadata
+and reads every ZIP entry back in order to compare its bytes. Third-party
+source contents still require review. Staging excludes the build toolchain,
+registry index and full vcpkg checkout. Follow the
+[distribution checklist](release-review.md#distribution-review) before
+offering any source or binary package.
 
 The [integration note](phase2ea-integration.md) records a historical hosted
 pass. The [manual contract](ci/local-draft-contract.md) requires a fresh

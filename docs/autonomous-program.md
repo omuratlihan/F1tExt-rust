@@ -13,8 +13,45 @@ at `57a1d98503780daa51474c46947070552bfe58d2` remains on
 | --- | --- | --- |
 | A. Recovery and isolation | Baseline tests, protected fixtures and a shared lease | Implemented, native acceptance deferred |
 | B–D. Interface and reliability | Real views at minimum size, deterministic state tests and two read-only reviews | Implemented. [Before and after](ux/README.md) with synthetic data |
-| E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | Engineering to attach exact receipts to the PR. Native Desktop deferred |
-| Release | Verified private bundle, licensing, real-client policy and compatibility evidence | Owner and release reviewer, blocked |
+| E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | Engineering tracks the [exact tested commit on draft PR #3](https://github.com/omuratlihan/F1tExt-rust/pull/3). Native Desktop deferred |
+| Release | Verified private bundle, licensing, real-client policy and compatibility evidence | Owner and release reviewer, [hold public distribution](release-review.md) |
+
+### Latest checkpoint · 2026-12-25
+
+The continuation resumed the existing PR. Both the feature and manual CI
+branch were at `b916a574150c12707c2e1bd0aef8d4b5d7681ec9`, tree
+`1810adcdb53ae86e8c98b01d8909e8b7b2a8f518`. Rechecked the original
+receipt seals, 86 build inputs, 215 debug and 215 release tests, 85 tooling
+controls, [hosted attempt 1](https://github.com/omuratlihan/F1tExt-rust/actions/runs/51761971712),
+81 identical synthetic renderer pairs and the private extraction. Those
+results apply only to that revision. The local EXE SHA-256 was
+`4D7FBDA34D6BF743AF4C347171E570F17667F9A718B112A9D5962FCC4B3D6CE2`.
+
+| New checkpoint | Change and measured development checks |
+| --- | --- |
+| `71ae4257ff225b25efcf1e67a280df333cf40024`, tree `c4c5fc8b5a223dc64ae7609b0a49ec152bb5ac1c` | Restrict draft identities and team lookups, expire stale results, explain account actions and reject unknown arguments. Restore compact Stats fixture targets. Development debug tests passed 224, all 215 previous names retained. Strict Clippy exited 0. [Updated synthetic previews](ux/README.md#reproduction). |
+| `0623fa8cfa2f67474ce95af737fcb2b7ae14cae2`, tree `3c2aa42111cf3ea8f9405249d50081f6c8eee72c` | Strengthen desktop checks, add Stats delivery and trace-bound process measurements, verify source inputs and Rust notices, order compiler path mappings by specificity. Development tooling passed 128 including the original 85. All 95 CI simulations and the workflow validator exited 0. Optional ShellCheck and pyflakes were unavailable. |
+
+Both independent reviews closed their findings. Explicit visibility must
+precede cache use. A failed phase read must also clear stale names.
+Reservation checks now bracket process enumeration. Stats case, renderer,
+ordered results, timing intervals and process samples are checked together.
+Source review reads notices from Git, scans decoded manifest data and
+checks the Rust revision. A private offline build from an empty vcpkg tree
+verified 30 native build records. A separate locked Cargo home and release
+link check passed. These are prerequisite checks. Use the PR evidence for
+the exact final commit, clean Core, local executable, packaging and hosted
+job. Keep the raw receipts and dependency homes private.
+
+The owner authorized native testing subject to independent isolation.
+No qualifying guest or independent host reservation was available at
+preflight. No interactive fixture or input was attempted. A quiet input
+sample cannot establish exclusive access. The next desktop action is
+[read-only readiness](local-verification.md#desktop-coordination) after
+the coordinator verifies the test session. Keep physical DPI, recording,
+foreground interaction, visible idle and restore performance open.
+Do not merge or publish while these and the
+[policy and distribution gates](release-review.md) remain unresolved.
 
 ## Starting point, 2026-12-25
 
@@ -251,9 +288,9 @@ development results separate from the final clean-source verification.
 
 ### Remaining gates
 
-1. Engineering runs [Core, hidden renders and a private rehearsal](local-verification.md)
-   against the exact commit. Attach the tested tree and executable digest,
-   first-attempt hosted status, observations and limitations to the PR.
+1. Engineering compares the PR head against the [Core, hidden render,
+   rehearsal and source review](local-verification.md) receipts. Rerun
+   on any new candidate. Check the first-attempt hosted status separately.
 2. The test coordinator arranges an isolated Windows session with both
    graphics backends. Check interaction, focus, native scaling, failure
    recovery, CPU and memory at idle, minimization, restore and input timing.
