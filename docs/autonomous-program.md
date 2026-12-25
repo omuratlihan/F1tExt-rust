@@ -216,6 +216,41 @@ screenshots and release notes.
 
 ### F. Integration and release decision
 
+The first full run used `da6a8f85656c0997c6337e6ef883dc18b09a6935`,
+tree `1db0443bc37788466d9bec3735ce5494b7433041`. Local Core exited 0
+with 209 debug and 209 release tests. The tooling and CI simulations exited
+0. OFFSCREEN/SYNTHETIC exited **1**. All 136 children completed, but 12
+of 68 DX11 and GL pairs differed at 125% and 150%. That binary was rejected.
+
+Clip coordinates explained the mismatch. DX11 truncated each edge while GL
+converted the origin and extents independently. DX11 now uses the same
+conversion and gets the actual target height on creation and resize.
+The 12 failing pairs matched on targeted repeats. A 901-pixel rounding case
+is checked at compile time. Eight more pairs at simulated 175% matched in
+development. The [expanded matrix](local-verification.md#offscreen-rendering)
+requires exact equality on all 81 pairs.
+
+Review of the frames also led to numbered match retries and a deletion
+review listing individual targets, including entries hidden by search.
+Both reviewers checked the changes. Revalidate raw IDs, titles and page
+permissions, clear stale selections and keep imported-page prefix rules
+visible. The scripted checks reject conflicting entries before a write.
+In a private ImGui context Escape, switching accounts and renaming a page
+invalidated the confirmation. A test initially assumed Enter activated
+buttons. With keyboard navigation active, Enter leaves the dialog open
+and Space activates the default Cancel button.
+
+Code checkpoint `b6c312f191fb0314abbac3c4dd0bd5afee6d2609`, tree
+`ede56c429d20d1b11608faf909e0259364813288`. Development debug tests
+exited 0 with 215 passing, including the 172 baseline names. Strict Clippy,
+85 tooling controls, 95 hosted policy simulations and the pinned workflow
+validator exited 0. The last documentation commit records the reviewed
+preview images. Use the [feature head](https://github.com/omuratlihan/F1tExt-rust/commits/feat/f1text-imgui-ux/)
+and the PR for the corresponding full-source receipts. Keep these
+development results separate from the final clean-source verification.
+
+### Remaining gates
+
 1. Engineering runs [Core, hidden renders and a private rehearsal](local-verification.md)
    against the exact commit. Attach the tested tree and executable digest,
    first-attempt hosted status, observations and limitations to the PR.

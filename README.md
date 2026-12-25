@@ -35,7 +35,8 @@ is still loading. Check the name at the top before taking any action.
 Use **Ctrl+1** through **Ctrl+6** to select a visible tab by position when
 the window has focus and you are outside an editor or dialog. Hover over a
 tab or a **(?)** for help. In champion search, use the arrow keys and Enter
-to select a result or Escape to back out.
+to select a result or Escape to back out. Use Tab to focus controls and
+Space to activate a focused button.
 
 ## Read the result before retrying
 
@@ -46,6 +47,10 @@ to select a result or Escape to back out.
 - If history fails to load, use **Retry history** when the client is ready.
   **Retry match details** reloads only the selected game. Refreshing history
   clears the selection. The app labels previous results if a refresh fails.
+- In **Manage builds & runes**, searching only filters the list. Review every
+  entry in the [deletion dialog](docs/ux/README.md#review-before-deleting),
+  including hidden matches. **Delete imported** uses name and ID prefixes.
+  A page you named yourself may match. Use Escape or **Cancel** to go back.
 - If saving fails on exit, **Cancel** or Escape keeps the app open. Correct
   the problem and choose **Retry save**. **Exit without saving** discards
   unsaved changes. Keep the original file when recovering malformed settings.

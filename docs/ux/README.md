@@ -41,14 +41,24 @@ the unsaved edits. This is a synthetic read-only error.
 
 ![Save failure with Retry save, Cancel and Exit without saving](exit-recovery.png)
 
+## Review before deleting
+
+Searching filters what you see. **Delete all** and **Delete imported** can
+include hidden entries. In this example the search for “Practice” hides
+one of the two matching rune pages. The dialog lists all three targets.
+Check the account and the names. The prefix rule can include a page you
+named yourself. Use **Cancel** or Escape if any entry is unexpected.
+
+![Confirmation lists the item set and both rune pages, including the hidden match](build-review.png)
+
 ## Reproduction
 
 The earlier frames use the pre-redesign production views on `b5c443b` with
 the Phase A hidden renderer under development. The input manifest digest was
 `BFA505A58C8E32B55F2BA757776D66ADAA334EB46929EDEAAC5D471A217D4DE6`.
-The current frames come from the clean `5f1b9935de2552d358e3c66b605f1c4fdf9b3b26`
+All 14 current frames match the clean `b6c312f191fb0314abbac3c4dd0bd5afee6d2609`
 debug build, manifest
-`4997780B068AAB7D45C37BBEDDFEA4DAB33A0446E22B93D60AD5AF9C8B421B65`.
+`C9E8E9041105217CCDFF936104F4E7669B588260CD5C72759B135CBC2A87C090`.
 These are visual comparisons. For sealed release-profile verification use
 [the offscreen matrix](../local-verification.md#offscreen-rendering) and
 the separately reserved [Desktop suite](../local-verification.md#desktop-coordination).

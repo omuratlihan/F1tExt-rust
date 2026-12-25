@@ -8,10 +8,13 @@
   Use Ctrl and the number of a visible tab. **Info** is now **Player search**.
   **Misc** is now **Tools**.
 - **Stats** shows loading, empty, unavailable and previously loaded results
-  separately. Retry the selected match without refreshing the entire history.
+  separately. The match number identifies the retry target without a full refresh.
 - **Game** follows the active phase. The lobby, champion select and postgame
   panels remain directly accessible. Builds and runes stay available in all
   three. Reports require a deliberate selection and submission.
+- **Builds and runes** shows the names marked for deletion, including
+  hidden matches and manually named pages that fit the import rule. A changed
+  or ambiguous entry needs review before it can be removed.
 - **Settings** distinguishes a saved capture preference from an accepted
   request and an observed Windows setting. A failed save on exit offers
   retry, cancellation or explicit discard.
@@ -20,6 +23,7 @@
   must be checked in the client before any further action.
 - **Rendering** uses denser common Latin glyphs and retains the rest of the
   atlas. The first start after upgrading can rebuild the local font cache.
+  DX11 and OpenGL use matching clip boundaries at fractional scales.
 
 ## Before any rollout
 
