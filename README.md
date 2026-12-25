@@ -54,6 +54,10 @@ Space to activate a focused button.
 - If saving fails on exit, **Cancel** or Escape keeps the app open. Correct
   the problem and choose **Retry save**. **Exit without saving** discards
   unsaved changes. Keep the original file when recovering malformed settings.
+- **Import backup** sends game settings first and input settings second.
+  One can change without the other. Check both in League before retrying.
+  After a scale change, use **Tools** → **Read minimap scale** to see
+  the value reported by the client.
 - The capture preference shows the request and what Windows could verify.
   Recording may still be possible. Client maintenance can close League and
   Riot processes. Finish your session before using it.

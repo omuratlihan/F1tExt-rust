@@ -1381,6 +1381,7 @@ pub struct View {
     pub client_request: Option<u32>,
     cleanup_pending: Option<crate::windows_ops::Maintenance>,
     import_pending: Option<(u64, String)>,
+    check_import: bool,
     install_initialized: bool,
     install_edit: String,
     install_status: String,
@@ -1425,6 +1426,7 @@ impl View {
         let background = matches!(&job, Job::CounterPickable(..));
         let lookup = matches!(&job, Job::Inspect(_) | Job::InspectById(..));
         let bot_job = matches!(&job, Job::AddBot(_) | Job::LoadBots | Job::CreateRoom(_));
+        let import = matches!(&job, Job::Control(Action::ImportSettings(..)));
         let label = job.label();
         match requests.submit(model, &mut self.history, job) {
             Err("Request not queued") if background => return false,
@@ -1443,6 +1445,7 @@ impl View {
             }
             Ok(()) => {
                 error.clear();
+                self.check_import |= import;
                 if lookup {
                     self.lookup_dirty = false;
                 }
@@ -1465,6 +1468,9 @@ impl View {
             capture: std::mem::take(&mut self.capture),
             saves: std::mem::take(&mut self.saves),
             local_status: std::mem::take(&mut self.local_status),
+            // A session change can replace a reply before the user sees it.
+            // Retain the reminder alone, never the player or the response.
+            check_import: self.check_import,
             clients: std::mem::take(&mut self.clients),
             ready: std::mem::take(&mut self.ready),
             ..Self::default()

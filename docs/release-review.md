@@ -26,7 +26,7 @@ to a running client and use saved automation. Use only the
 3. Obtain a recorded decision on the proposed scope, especially actions made
    for a player, access to nonpublic information and effects on others.
    [Third-party application guidance](https://support.riotgames.com/en-us/riot/events/third-party-applications)
-   flags scripting and information advantages. [Terms of Service `7](https://www.riotgames.com/en/terms-of-service)
+   flags scripting and information advantages. [Terms of Service section 7](https://www.riotgames.com/en/terms-of-service)
    restrict unauthorized automation, abuse and interference. Review applicable
    [API terms](https://developer.riotgames.com/terms), player privacy, attribution
    and separate data-provider permissions. Portal registration alone cannot
@@ -54,7 +54,7 @@ The last column identifies additional concerns before any public use.
 | [Scout and team search](../src/champ_select.rs) | Read draft teammates, profile and region. Mastery lookup uses POST. External browser links can send visible Riot IDs and region to OP.GG, U.GG, PORO.GG or Porofessor. | Withhold pending anonymity, competitive-use and data-sharing review. Never identify or analyze deliberately hidden players. Browser history may retain URLs. |
 | [Counter](../src/counter.rs) and [patch lookup](../src/main.rs) | Read game version and champion metadata. External Data Dragon version fallback and Lolalytics matchup queries. Matchup options may influence a draft. | Verify data rights, allowed timing and whether guidance could confer an unfair advantage. Keep choice with the player. |
 | [Dodge](../src/champ_select.rs) | Write gameflow dodge. A legacy fallback may quit the draft or close a verified private room. | Withhold. Affects the room and may incur penalties. Confirmation does not grant permission. |
-| [Honor](../src/honor.rs) and [postgame](../src/postgame.rs) | Read ballot and phase. Write votes, vote completion, skip, dismiss or play again. Some are automatic. | Withhold automated voting and progression. An empty terminal ballot alone cannot prove a vote was accepted. |
+| [Honor](../src/honor.rs) and [postgame](../src/postgame.rs) | Read ballot, vote completion and phase. Write votes, skip, dismiss or play again. Some are automatic. | Withhold automated voting and progression. An empty terminal ballot alone cannot prove a vote was accepted. |
 | [Report review](../src/reports.rs) | Read prior match and reported-player state. Write manually selected intentional-feeding reports after statistical screening. | Withhold. Statistics alone cannot establish intent. Review risk of abusive or erroneous reports. |
 | [Builds and runes](../src/builds.rs) | Read item sets and rune pages. Write set replacements and page deletions, including bulk and prefix-based selection. | Review destructive writes and recovery. A prefix can match a manually named page. |
 | [Social actions](../src/stats.rs) and [bulk tools](../src/misc.rs) | Write friend, block and invitation actions, bulk friend-request handling and removal of all friends in a selected folder. | Review consent and identity checks. Withhold bulk operations pending explicit approval. |

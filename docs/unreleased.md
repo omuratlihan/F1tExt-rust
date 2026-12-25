@@ -22,7 +22,11 @@
   or ambiguous entry needs review before it can be removed.
 - **Settings** distinguishes a saved capture preference from an accepted
   request and an observed Windows setting. A failed save on exit offers
-  retry, cancellation or explicit discard.
+  retry, cancellation or explicit discard. Import reports game and input
+  settings separately when a request fails or the outcome is unknown.
+  A reminder to check interrupted imports stays available until you
+  dismiss it or close F1tExt, even if the client disconnects.
+  The minimap control needs a fresh reading after a write.
 - **Safety** checks player and room identity again before sensitive actions.
   An acknowledgement does not guarantee a changed state. Ambiguous outcomes
   must be checked in the client before any further action.

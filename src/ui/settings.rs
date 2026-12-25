@@ -172,8 +172,25 @@ impl View {
         action
     }
 
+    pub(super) fn import_reminder(&mut self, ui: &Ui) {
+        if self.check_import {
+            {
+                let _color = ui.push_style_color(StyleColor::Text, palette::PENDING);
+                ui.text_wrapped(
+                    "If the import was interrupted, check game settings and keybinds on the original account before retrying.",
+                );
+            }
+            if ui.small_button("Dismiss reminder") {
+                self.check_import = false;
+            }
+        }
+    }
+
     pub(super) fn backup(&mut self, ui: &Ui, model: &Model, loading: Option<&str>) -> Option<Job> {
         section(ui, "In-game settings backup");
+        if loading.is_none() {
+            self.import_reminder(ui);
+        }
         let mut action = None;
         let identified = model.connected && !model.player.puuid.is_empty();
         {
@@ -206,6 +223,7 @@ impl View {
                         *generation == model.generation && *player == model.player.puuid
                     });
             ui.text("Replace current game and input settings with the backup?");
+            ui.text("League handles these separately. Check both afterward.");
             let import = {
                 let _disabled = ui.begin_disabled(!current || loading.is_some());
                 ui.button("Import backup")

@@ -32,6 +32,7 @@ results apply only to that revision. The local EXE SHA-256 was
 | `71ae4257ff225b25efcf1e67a280df333cf40024`, tree `c4c5fc8b5a223dc64ae7609b0a49ec152bb5ac1c` | Restrict draft identities and team lookups, expire stale results, explain account actions and reject unknown arguments. Restore compact Stats fixture targets. Development debug tests passed 224, all 215 previous names retained. Strict Clippy exited 0. [Updated synthetic previews](ux/README.md#reproduction). |
 | `0623fa8cfa2f67474ce95af737fcb2b7ae14cae2`, tree `3c2aa42111cf3ea8f9405249d50081f6c8eee72c` | Strengthen desktop checks, add Stats delivery and trace-bound process measurements, verify source inputs and Rust notices, order compiler path mappings by specificity. Development tooling passed 128 including the original 85. All 95 CI simulations and the workflow validator exited 0. Optional ShellCheck and pyflakes were unavailable. |
 | `bdcbd71fd5c5c4a275c74b5e0c45fb6250413f64`, tree `4da283fc9f1f409335f05f50de0cbdb889bc6e06` | Recorded the [feature review](release-review.md). Clean local Core exited 0 with 224 tests per profile. The diagnostics simulation initially rejected a local toolchain override. With that override absent, the full wrapper exited 0 including all 24 diagnostics. The initial source ZIP failed independent offline rebuilding and was rejected. |
+| `a14a6a21e5b394a294eed131ae3a217cbddaf259`, tree `fbd0d7cf96ce0a8781d6dbe6899a189e6c4df481` | Included resolution-only dependencies and verified reproducible links. Local Core passed 224 tests per profile. All 135 tooling controls, 95 CI simulations, the validator, 1 positive and 39 negative workflow cases and 24 diagnostic probes passed. Private source staging and an independent offline rebuild exited 0. |
 
 The first source archive had all 126 compiler inputs. Cargo still needed
 `getrandom` and `jobserver` during resolution. The build exited 101 on the
@@ -41,8 +42,25 @@ fields and the CodeView identifier. Source staging now validates the full
 locked Windows graph. Core requests reproducible linking, verifies the
 PE marker and hashes the scanned bytes. Two isolated test links were
 identical. A development suite invalidated by a simultaneous policy-pin
-edit was retained. The next 135-control attempt passed. Verify the actual
-application rebuild against the final sealed digest separately.
+edit was retained. The next 135-control attempt passed. At `a14a6a2` a
+fresh target built from 94 extracted project files and 128 locked archives,
+using sealed registry metadata, the same tools and the existing verified
+native install. Both EXEs had SHA-256
+`64254EBA63C694B791EF36DFCC966635AB18AEA8562D02254C4E881C31404B8B`.
+This check does not establish redistribution rights or a standalone build.
+
+The final review exposed two misleading settings results. Backup import
+could claim both writes took effect or that the second failed after a
+lost response. It now distinguishes the two acknowledgements, preserves
+uncertainty and stops on the first error. Minimap changes and imports
+invalidate the old scale until the next reading. Four regression tests
+exercise malformed files, exact write counts, rejection, transport loss,
+readback and disconnects. After an import is queued, Launch and Settings
+retain a generic reminder until dismissal, including across session changes
+in the same process. It carries no player or response data. The policy
+review distinguishes reading Honor completion from submitting a vote. Use the
+[draft PR](https://github.com/omuratlihan/F1tExt-rust/pull/3) for the
+resulting head, executable and current qualification results.
 
 Both independent reviews closed their findings. Explicit visibility must
 precede cache use. A failed phase read must also clear stale names.

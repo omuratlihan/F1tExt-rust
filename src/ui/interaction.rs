@@ -50,6 +50,7 @@ fn a_full_foreground_queue_is_visible_and_never_sets_a_loading_flag() {
         assert!(view.submit(&requests, &model, job, &mut loading, &mut error));
         assert_eq!(error, "Request not queued");
         assert!(loading.is_none());
+        assert!(!view.check_import);
     }
 }
 
@@ -246,6 +247,80 @@ fn folder_edits_survive_reconnection_and_close_commits_only_valid_input() {
     view.apply_install_on_close();
     assert_eq!(view.prefs.install, valid);
     assert!(view.install_status.contains("not saved"));
+}
+
+#[test]
+fn queued_import_reminder_survives_scroll_and_session_loss_until_dismissed() {
+    use crate::stats::worker::Event;
+    with_context(|ctx| {
+        let model = crate::fixture();
+        let (requests, _inbox) = crate::stats::worker::channel(Default::default());
+        let mut view = View::default();
+        view.prepare_preview();
+        let mut loading = None;
+        let job = Job::Control(super::Action::ImportSettings(
+            model.generation,
+            model.player.puuid.clone(),
+        ));
+        assert!(view.submit(&requests, &model, job, &mut loading, &mut String::new()));
+        assert!(loading.is_some() && view.check_import);
+        let result = Event::Completed(
+            model.generation,
+            model.clone(),
+            "Input settings outcome unknown".into(),
+        );
+        assert!(result.project(&model, &mut view.history, &mut loading));
+        assert!(loading.is_none());
+        // Another job has already replaced the message when Settings redraws.
+        let draw = |ctx: &mut Context, view: &mut View| {
+            for _ in 0..6 {
+                let job = view.draw(ctx.frame(), &model, None, "", Some(Tab::Settings), None);
+                ctx.render();
+                assert!(job.is_none());
+            }
+        };
+        ctx.io_mut().add_mouse_pos_event([390., 310.]);
+        draw(ctx, &mut view);
+        ctx.io_mut().add_mouse_wheel_event([0., -8.]);
+        draw(ctx, &mut view);
+        assert!(view.page_scroll.0 > 0. && view.check_import);
+        let offline = Event::Session(
+            Model {
+                generation: model.generation + 1,
+                ..Default::default()
+            },
+            String::new(),
+        );
+        assert!(offline.project(&model, &mut view.history, &mut loading));
+        view.reset_session();
+        // A later reconnect also resets the view.
+        view.reset_session();
+        assert!(view.check_import && view.import_pending.is_none());
+        // Target only the in-memory ImGui button in an isolated window.
+        let reminder = |ctx: &mut Context, view: &mut View| {
+            let ui = ctx.frame();
+            let point = ui
+                .window("Reminder")
+                .position([0., 0.], imgui::Condition::Always)
+                .size([765., 200.], imgui::Condition::Always)
+                .build(|| {
+                    view.import_reminder(ui);
+                    let [x, y] = ui.item_rect_min();
+                    [x + 4., y + 4.]
+                })
+                .unwrap();
+            ctx.render();
+            point
+        };
+        let point = reminder(ctx, &mut view);
+        ctx.io_mut().add_mouse_pos_event(point);
+        for down in [false, false, true, false] {
+            ctx.io_mut().add_mouse_button_event(MouseButton::Left, down);
+            reminder(ctx, &mut view);
+        }
+        view.reset_session();
+        assert!(!view.check_import);
+    });
 }
 
 #[test]

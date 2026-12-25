@@ -283,6 +283,9 @@ impl View {
                 }
                 status(ui, error);
                 status(ui, &self.local_status);
+                if loading.is_none() {
+                    self.import_reminder(ui);
+                }
                 let _busy = ui.begin_disabled(loading.is_some());
                 self.launch(ui)
             }

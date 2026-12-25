@@ -135,7 +135,7 @@ impl View {
         }
         if self.minimap_read.is_none() {
             ui.text_disabled(if self.minimap_requested {
-                "Minimap scale unavailable. Choose Read minimap scale to retry."
+                "No current scale. Choose Read minimap scale to check."
             } else {
                 "Waiting for the current minimap scale."
             });
