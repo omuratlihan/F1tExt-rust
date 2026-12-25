@@ -268,12 +268,15 @@ function Get-PrivateBuildFlags([string]$buildTarget) {
     # rustc matches literal separators and uses the last matching prefix.
     $flags=@('-C','target-feature=+crt-static','-C','link-arg=/PDBALTPATH:%_PDB%')
     $cargo=Get-CargoRoot
-    foreach ($map in @(
+    # A private Cargo home may be inside the checkout. Apply the most
+    # specific mapping last so its cache path never survives under /src.
+    $maps=@(
         @($env:USERPROFILE,'/profile'),
         @($cargo,'/cargo'),
         @($Repo,'/src'),
         @($buildTarget,'/build')
-    )) {
+    )
+    foreach ($map in ($maps | Sort-Object -Stable -Property { $_[0].Length })) {
         if (![IO.Path]::IsPathFullyQualified($map[0]) -or $map[0] -match '[\x00-\x1f]') {
             throw 'Unsafe source path in compiler mapping'
         }

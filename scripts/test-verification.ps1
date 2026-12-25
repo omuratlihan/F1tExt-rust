@@ -6,6 +6,7 @@ param()
 . "$PSScriptRoot/lib/core.ps1"
 . "$PSScriptRoot/lib/desktop.ps1"
 . "$PSScriptRoot/lib/bundle.ps1"
+. "$PSScriptRoot/lib/source.ps1"
 . "$PSScriptRoot/lib/offscreen.ps1"
 
 function Confirm-Control([string]$label,[bool]$ok) {
@@ -35,6 +36,13 @@ if ($mode -eq 'fail') { exit 23 }
 if ($mode -eq 'hang') { Start-Sleep -Seconds 60 }
 '@)
     $prefix=@('-NoProfile','-NonInteractive','-File',$stub)
+    $path=New-OwnedDirectory "$ev/preflight"
+    Confirm-Refusal 'revoked before process creation' {
+        Invoke-CommandStep preflight $pwsh ($prefix+@('echo','PASS')) $path -BeforeStart { throw 'BLOCKED revoked' }
+    } 'BLOCKED revoked'
+    $step=Read-JsonFile "$path/step.json"
+    Confirm-Control 'preflight refused without child' (!$step.Contains('pid') -and $null -eq $step.exit -and
+        $step.status -ceq 'FAIL' -and !(Get-Item -LiteralPath "$path/stdout.log").Length)
     $value='two words İzmir 雪 "quoted" \'
     $path=New-OwnedDirectory "$ev/arguments"
     Invoke-CommandStep arguments $pwsh ($prefix+@('echo',$value)) $path
@@ -141,11 +149,12 @@ function Test-PrivatePaths {
         $sample='"'+($mappings -join '" "')+'"'
         Assert-SourceMappings $sample $target
         Confirm-Control 'verify full mapping order' ($mappings.Count -eq 8)
+        $cargoMaps=@($mappings -clike '*=/cargo')
         Confirm-Refusal 'missing custom cargo mapping' {
-            Assert-SourceMappings $sample.Replace($mappings[2],'') $target
+            Assert-SourceMappings $sample.Replace($cargoMaps[0],'') $target
         } 'source path mappings'
         Confirm-Refusal 'duplicate prefix overrides mapping' {
-            Assert-SourceMappings $sample.Replace($mappings[2],$mappings[3]) $target
+            Assert-SourceMappings $sample.Replace($cargoMaps[0],$cargoMaps[1]) $target
         } 'source path mappings'
         Confirm-Refusal 'reject custom cargo root' {
             Assert-DistributionBytes $Utf8.GetBytes('X:\synthetic caches\cargo\registry')
@@ -153,6 +162,13 @@ function Test-PrivatePaths {
         Confirm-Refusal 'reject custom cargo slash root' {
             Assert-DistributionBytes ([Text.Encoding]::Unicode.GetBytes('x:/synthetic caches/cargo/registry'))
         } 'Private path'
+        $env:CARGO_HOME="$Repo\.local-artifacts\sample"
+        $nested=@((Get-PrivateBuildFlags $target) -split [char]31 -clike '--remap-path-prefix=*')
+        $repoIndex=[array]::IndexOf($nested,"--remap-path-prefix=$Repo=/src")
+        $cargoIndex=[array]::IndexOf($nested,"--remap-path-prefix=$env:CARGO_HOME=/cargo")
+        Confirm-Control 'specific Cargo home overrides checkout mapping' (
+            $repoIndex -ge 0 -and $cargoIndex -gt $repoIndex -and
+            [array]::IndexOf($nested,"--remap-path-prefix=$target=/build") -gt $repoIndex)
     } finally { $env:CARGO_HOME=$originalCargo }
 }
 
@@ -180,7 +196,7 @@ function Test-Qualification {
     Confirm-Refusal 'stale source' { Assert-Source $source $changed } 'changed'
     Confirm-Refusal 'unreserved desktop' { Assert-Reserved $false } 'BLOCKED'
     $inputStamp=1
-    Confirm-Refusal 'interference' { Assert-Idle 2 } 'BLOCKED'
+    Confirm-Refusal 'interference' { Assert-UnchangedInput 2 } 'BLOCKED'
     $sample=@{seconds=30.2;expired=0;presents=0;waits=1}
     Assert-InvalidSample $sample 'simulated_zero=true sampling sample seconds' 30.2 $false
     foreach ($field in 'expired','presents') {
@@ -210,7 +226,109 @@ function Read-JsonFileAfterWrite($data,[string]$path) {
     Read-JsonFile $path
 }
 
+function Test-StatsContract {
+    $gl='Renderer: OpenGL'
+    $dx='Renderer: Direct3D 11'
+    Assert-StatsBackend rank-gl @('--stats-test-opengl') @($gl)
+    Assert-StatsBackend history-dx @('--stats-test-history') @($dx)
+    Confirm-Refusal 'swapped Stats renderer' {
+        Assert-StatsBackend rank-gl @('--stats-test-opengl') @($dx)
+    } 'Mismatched Stats backend'
+    Confirm-Refusal 'wrong Stats mode' {
+        Assert-StatsBackend history-gl @('--stats-test') @($dx)
+    } 'Mismatched Stats backend'
+    Confirm-Refusal 'duplicate Stats renderer' {
+        Assert-StatsBackend history-dx @('--stats-test-history') @($dx,$gl)
+    } 'Mismatched Stats backend'
+    $ignored='Stats ignored stale response'
+    foreach ($history in $false,$true) {
+        $plan=@(Get-StatsScenario $history)
+        $expected=if ($history) { 12 } else { 4 }
+        $label=if ($history) { 'history' } else { 'rank' }
+        $lines=@(foreach ($step in $plan) {
+            $step.held
+            $step.pending
+            if ($step.held -ceq 'History held step=7' -or (!$history -and $step -eq $plan[-1])) { $ignored; $ignored }
+            $step.result
+        })
+        Assert-StatsTrace $plan $lines
+        Confirm-Control "finite $label plan" ($plan.Count -eq $expected -and
+            @($plan | Where-Object { $_.x -notin 17,42,46 -or $_.y -notin 74,93,119,138,161,180,181 }).Count -eq 0)
+        Confirm-Refusal "lost $label rejection" { Assert-StatsTrace $plan @($lines -cne $ignored) } 'Incomplete or stale'
+        $lines[1]='unrelated frame'
+        Confirm-Refusal "missing $label loading" { Assert-StatsTrace $plan $lines } 'Missing ordered Stats transition'
+    }
+}
+
+function Test-DesktopMetrics {
+    $points=@(foreach ($i in 0..6) {
+        @{seconds=$i*0.51;cpu=$i/64;workingSet=45000+$i;privateBytes=23000+$i}
+    })
+    $counts=@{seconds=3.11;presents=0;expired=0;waits=1}
+    $row=Read-JsonFileAfterWrite @{
+        driver='gl-events';scenario='draft';renderer='OpenGL';sha256='fixture';dpi=120;cpus=4;iconic=$false
+        elapsed=$points[-1].seconds;cpuStart=0;cpuEnd=$points[-1].cpu;cpuDelta=$points[-1].cpu
+        wsStart=45000;wsEnd=45006;points=$points;sample=$counts
+    } "$ev/metrics.json"
+    Assert-SurfaceRecord $row gl-events draft fixture $row.sample
+    $row.points[-1].seconds=$row.elapsed=3.5
+    Confirm-Refusal 'process interval exceeds sample' {
+        Assert-SurfaceRecord $row gl-events draft fixture $row.sample
+    } 'Invalid surface summary'
+    $row.points[-1].seconds=$row.elapsed=$points[-1].seconds
+    $line='sample seconds=3.110000 wakes=1 waits=1 expired=0 redraws=0 presents=0 workers=0'
+    $trace=@($line.Replace('3.11','2.47'),$line,$line.Replace('3.11','3.12'))
+    $parsed=ConvertFrom-SurfaceLine $line
+    Assert-SurfaceTrace $parsed $trace 2 10500
+    Confirm-Refusal 'sample from different interval' {
+        Assert-SurfaceTrace $parsed $trace 3 10500
+    } 'disagrees with renderer trace'
+    Confirm-Refusal 'sample exceeds fixture lifetime' {
+        Assert-SurfaceTrace $parsed $trace 2 2100
+    } 'disagrees with renderer trace'
+    Confirm-Refusal 'wrong performance renderer' {
+        Assert-SurfaceRecord $row dx-events draft fixture $row.sample
+    } 'Mismatched surface'
+    Confirm-Refusal 'substituted renderer counts' {
+        Assert-SurfaceRecord $row gl-events draft fixture @{presents=1}
+    } 'Mismatched surface'
+    $row.points[4].privateBytes=0
+    Confirm-Refusal 'missing private bytes' {
+        Assert-SurfaceRecord $row gl-events draft fixture $row.sample
+    } 'Invalid surface trend'
+    $row.points[4].privateBytes=23004
+    $row.points[4].cpu=0
+    Confirm-Refusal 'decreasing cumulative CPU' {
+        Assert-SurfaceRecord $row gl-events draft fixture $row.sample
+    } 'Invalid surface trend'
+    $row.points[4].cpu=4/64
+    $row.cpuDelta=0
+    Confirm-Refusal 'incorrect process delta' {
+        Assert-SurfaceRecord $row gl-events draft fixture $row.sample
+    } 'Invalid surface summary'
+    $present='present after_resize_ms=2.400 logical=[765.0, 560.0] framebuffer=[1.0, 1.0] workers=2'
+    $record=@{observedMs=23.4;present=$present}
+    Assert-PresentRecord $record @($present) 1800
+    Confirm-Refusal 'unobserved present' { Assert-PresentRecord $record @('') 1800 } 'invalid observed present'
+    Confirm-Refusal 'present outside runtime' { Assert-PresentRecord $record @($present) 15 } 'invalid observed present'
+    $trace=@($present,'resize zero minimized=Some(true)','resize window minimized=Some(false)',$present,
+        'resize zero minimized=Some(true)','resize window minimized=Some(false)',$present)
+    $record.cycle=1
+    $record.from=2
+    Assert-PresentRecord $record $trace 1800 1
+    $record.cycle=2
+    Confirm-Refusal 'duplicate restore interval' { Assert-PresentRecord $record $trace 1800 2 } 'invalid observed present interval'
+    $record.from=5
+    Assert-PresentRecord $record $trace 1800 2
+}
+
 function Test-DesktopLease {
+    foreach ($label in 'Stockfish Overlay','StockfishOverlay','stockfish_overlay','STOCKFISH-OVERLAY-x64',
+            'SF.Overlay','chess-overlay','Godot_v4','Grind Nations','WinAppDriver','AutoHotkey64','Winium','Sikuli','') {
+        if (!(Test-CompetingDesktopProcess $label)) { throw 'Missed competing or unknown process' }
+    }
+    Confirm-Control 'desktop competitors include Stockfish Overlay' (
+        !(Test-CompetingDesktopProcess 'f1t-rust') -and !(Test-CompetingDesktopProcess 'explorer'))
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $record = @{schema='desktop-reservation/1'; project='F1tExt'; machine=[Environment]::MachineName
@@ -234,30 +352,55 @@ function Test-DesktopLease {
         [DesktopState]::Quiet(1,20000) -and ![DesktopState]::Quiet(0,20000) -and
         ![DesktopState]::Quiet(19999,20000) -and ![DesktopState]::Quiet(20001,20000))
     $root=New-OwnedDirectory "$dir/lease-test"
+    Confirm-Refusal 'no self-issued reservation' { Read-DesktopReservation $root } 'BLOCKED independent desktop reservation missing'
+    $reservationPath="$root/reservation.json"
+    Write-Record $reservationPath $record
+    $snapshot=Read-DesktopReservation $root
+    $reservationSeal=$snapshot.seal
+    Confirm-Control 'single validated reservation snapshot' ($reservationSeal -ceq (Get-Sha $reservationPath) -and
+        $snapshot.record.foregroundPid -eq $PID -and $snapshot.path -ceq $reservationPath)
     $name="Local\F1tExt-$($run.id)"
     $lease=Enter-DesktopLease $root $name $record
     try {
         Assert-DesktopLease $lease
         Confirm-Refusal 'exclusive lease file' { Enter-DesktopLease $root "$name-other" $record } 'BLOCKED'
+        # A participant withdraws permission while names are being checked.
+        # Only the private test directory and the synthetic lease are used.
+        function Assert-NoDesktopCompetitor { Write-Record $reservationPath @{exclusive=$false} }
+        Confirm-Refusal 'withdrawal during desktop check' { Assert-DesktopAvailable } 'BLOCKED reservation changed'
+        Confirm-Refusal 'withdrawal at action boundary' { Assert-ActionAuthorization } 'BLOCKED reservation changed'
+        # A later restoration must not rescue a check that started revoked.
+        function Assert-NoDesktopCompetitor { Write-Record $reservationPath $record }
+        Confirm-Refusal 'withdrawal before desktop check' { Assert-DesktopAvailable } 'BLOCKED reservation changed'
+        Write-Record $reservationPath $record
         $lease.owner.expires=$now
+        function Assert-NoDesktopCompetitor { throw 'Expired lease reached process enumeration' }
+        Confirm-Refusal 'expiry before desktop check' { Assert-DesktopAvailable } 'BLOCKED lost or expired'
         Confirm-Refusal 'expired lease cannot drive input' { Assert-DesktopLease $lease } 'BLOCKED'
-    } finally { Exit-DesktopLease $lease }
+        Confirm-Refusal 'expiry at action boundary' { Assert-ActionAuthorization } 'BLOCKED lost or expired'
+    } finally { Exit-DesktopLease $lease -Completed }
     Confirm-Control 'lease cleanup' (!(Test-Path -LiteralPath "$root/lease.json"))
-    $reservationPath="$root/reservation.json"
-    Write-Record $reservationPath $record
-    $reservationSeal=Get-Sha $reservationPath
     Assert-ReservationCurrent
     $record.exclusive=$false
     Write-Record $reservationPath $record
     Confirm-Refusal 'reservation revoked' { Assert-ReservationCurrent } 'BLOCKED reservation changed'
     $record.exclusive=$true
+    Write-Record $reservationPath $record
     $lease=Enter-DesktopLease $root $name $record
-    Exit-DesktopLease $lease -Interrupted
+    Exit-DesktopLease $lease
+    Confirm-Control 'incomplete run keeps interruption marker by default' (Test-Path -LiteralPath "$root/lease.json")
     Confirm-Refusal 'unknown lease retained' { Enter-DesktopLease $root $name $record } 'BLOCKED'
     Confirm-Control 'lease bytes unchanged' ((Get-Sha "$root/lease.json") -ceq $lease.seal)
 }
 
 function Test-DistributionInputs {
+    Confirm-Refusal 'unreviewed Rust library release' {
+        Get-RustLibraryNotices @{rustc='release: 1.100.0'}
+    } 'Unreviewed Rust library release'
+    $docs=New-OwnedDirectory "$ev/toolchain/share/doc/rust"
+    [IO.File]::WriteAllText("$docs/COPYRIGHT-library.html",'substitution')
+    $rust=@{bin="$ev/toolchain/bin"; rustc=('release: 1.100.1'+[char]10+'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf')}
+    Confirm-Refusal 'substituted Rust library notice' { Get-RustLibraryNotices $rust } 'Unexpected Rust library notice'
     $log="$ev/compiler.json"
     $lockHash=Get-Sha "$Repo/Cargo.lock"
     $record=@{reason='compiler-artifact';package_id='registry+https://github.com/rust-lang/crates.io-index#imgui@0.12.0'}
@@ -279,6 +422,51 @@ function Test-DistributionInputs {
     Confirm-Refusal 'rehearsal cannot qualify a package' {
         Import-Attempt ('rehearsal-'+('0'*32)) package
     } 'Invalid package run ID'
+}
+
+function Test-SourceStaging {
+    $path="$ev/source-review.zip"
+    $files=[ordered]@{'project/.cargo/config.toml'=$Utf8.GetBytes('test'); 'crates/a-1.0.crate'=$Utf8.GetBytes('abcd')}
+    foreach ($name in '../file','project/../../file','C:/dir/file','a\b','/absolute','a//b','x/.git/HEAD','x/con.txt','a/foo.',("a/file"+[char]10)) {
+        try { Assert-StageName $name }
+        catch { if ($_.Exception.Message -eq 'Unsafe source name') { continue }; throw }
+        throw 'Accepted unsafe source path'
+    }
+    Confirm-Control 'source names reject traversal and Windows aliases' $true
+    Confirm-Refusal 'unqualified source staging' { Get-StagedSources @{source=@{dirty=$true}} } 'clean Core'
+    Confirm-Refusal 'substituted compiler for staged library source' {
+        $rust=@{rustc='release: 1.100.1'+[char]10+'commit-hash: '+('0'*40)}
+        Get-StagedSources @{source=@{dirty=$false};rust=$rust}
+    } 'Unreviewed Rust library release'
+    Confirm-Refusal 'reject escaped path in staged metadata' {
+        $manifest=Get-Json @{packages=@{freetype=@{recordedBy=@('C:\Users\example\checkout')}}}
+        Write-StagedSources "$ev/unsafe-source.zip" @{'STAGING.json'=$Utf8.GetBytes($manifest)}
+    } 'Private path'
+    if (Test-Path -LiteralPath "$ev/unsafe-source.zip") {throw 'Created unsafe source archive'}
+    # Simulate a notice edited after capture without touching any real checkout.
+    & {
+        $id='a'*40
+        $blob='Approved text'+[char]10+[char]10
+        [IO.File]::WriteAllText("$ev/NOTICE.txt",'replacement')
+        function Read-Tool($program,$arguments,[switch]$KeepLineEndings) {
+            if ($program -cne 'git.exe' -or !$KeepLineEndings -or
+                ($arguments -join '|') -cne "--no-replace-objects|-C|$ev|cat-file|blob|${id}:NOTICE.txt") {
+                throw 'Unexpected source query'
+            }
+            $blob
+        }
+        $bytes=Read-SourceText $ev $id 'NOTICE.txt'
+        Confirm-Control 'staging ignores same revision notice edits' ($Utf8.GetString($bytes) -ceq $blob)
+    }
+    Confirm-Refusal 'untrusted native download' { Read-SourceBytes "$Repo/Cargo.lock" ('0'*128) } 'Source checksum mismatch'
+    $lock=Read-SourceBytes "$Repo/Cargo.lock" (Get-Sha "$Repo/Cargo.lock")
+    Confirm-Control 'source read returns checked bytes' ([Linq.Enumerable]::SequenceEqual[byte]($lock,[IO.File]::ReadAllBytes("$Repo/Cargo.lock")))
+    Write-StagedSources $path $files
+    Assert-StagedSources $path $files
+    $files['crates/a-1.0.crate'][1]=42
+    Confirm-Refusal 'substituted staged source' { Assert-StagedSources $path $files } 'Changed source archive bytes'
+    $files.Remove('crates/a-1.0.crate')
+    Confirm-Refusal 'unlisted staged source' { Assert-StagedSources $path $files } 'Incomplete source archive'
 }
 
 function Test-Archive {
@@ -350,8 +538,11 @@ $null=Invoke-Attempt tooling 'Controlled negative suite' {
     Test-PrivatePaths
     Test-OffscreenContract
     Test-Qualification
+    Test-DesktopMetrics
+    Test-StatsContract
     Test-DesktopLease
     Test-DistributionInputs
+    Test-SourceStaging
     Test-Archive
     Assert-Source $run.source (Get-Source)
     Write-Host "$($run.controls.Count) tooling controls"

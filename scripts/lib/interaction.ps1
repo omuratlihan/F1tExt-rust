@@ -1,10 +1,13 @@
-function Assert-Idle([uint32]$observed=[DesktopState]::LastInput()) {
+function Assert-UnchangedInput([uint32]$observed=[DesktopState]::LastInput()) {
     if (!$observed -or $observed -ne $inputStamp) { throw 'BLOCKED unexpected desktop input' }
-    Assert-DesktopLease $lease
+}
+
+function Assert-Idle {
     if ($checkTimer.ElapsedMilliseconds -ge 250) {
         Assert-DesktopAvailable
         $checkTimer.Restart()
-    }
+    } else { Assert-DesktopLease $lease }
+    Assert-UnchangedInput
 }
 
 function Get-Trace {
@@ -27,16 +30,17 @@ function Confirm-FixtureWindow {
         $proc.SessionId -ne $lease.owner.session) {
         throw 'BLOCKED lost fixture visibility or ownership'
     }
-    if ([FixtureWindow]::IsIconic($hwnd)) { Assert-DesktopForeground $initialWindow $reservation.foregroundPid }
+    $iconic=[FixtureWindow]::IsIconic($hwnd)
+    if ($iconic) { Assert-DesktopForeground $initialWindow $reservation.foregroundPid }
     else { Assert-DesktopForeground $hwnd $proc.Id }
+    $geometry=[DesktopState]::Check($hwnd,$thread,0,0,$false)
     if ($state.transition) {
         if ($state.scaleSizes -and [FixtureWindow]::Size($hwnd) -cnotin $state.scaleSizes) {
             throw 'BLOCKED unrecognized size during scale change'
         }
         return
     }
-    $signature = "$([FixtureWindow]::IsIconic($hwnd)) $([FixtureWindow]::Size($hwnd)) " +
-        "$([DesktopState]::GetForegroundWindow()) " + [DesktopState]::Check($hwnd,$thread,0,0,$false)
+    $signature = "$iconic $([FixtureWindow]::Size($hwnd)) $([DesktopState]::GetForegroundWindow()) $geometry"
     if ($state.signature -and $state.signature -cne $signature) {
         throw "BLOCKED unexpected window state. Was $($state.signature) now $signature"
     }
@@ -67,6 +71,7 @@ function Send-FixtureMessage([int]$code,[int]$a=0,[long]$b=0) {
     if ($code -in 512,513,514) { Confirm-Point ($b -band 65535) ($b -shr 16) }
     Write-Step "message $code w=$a l=$b"
     Confirm-FixtureWindow
+    Assert-ActionAuthorization
     if (![FixtureWindow]::PostMessageW($hwnd,$code,$a,$b)) { throw "Message failure $code" }
 }
 
@@ -80,13 +85,21 @@ function Confirm-FixtureExit {
     $state.exited = $true
 }
 
-function Set-WindowMinimized([bool]$min,[int]$cmd=6) {
+function Set-WindowMinimized([bool]$min,[int]$cmd=6,[int]$restoreCycle=0) {
     Assert-DesktopAvailable
     Confirm-FixtureWindow
     if ($min) { $state.normal = [FixtureWindow]::Size($hwnd) } else { $cmd=9 }
     $state.transition = $true
-    if (![FixtureWindow]::ShowWindowAsync($hwnd,$cmd)) { throw "show $cmd" }
+    if ($restoreCycle) { $from=@(Get-Trace).Count }
+    Assert-ActionAuthorization
     $t = [Diagnostics.Stopwatch]::StartNew()
+    if (![FixtureWindow]::ShowWindowAsync($hwnd,$cmd)) { throw "show $cmd" }
+    if ($restoreCycle) {
+        # Read the first post-restore frame before waiting for activation to settle.
+        $present=Wait-Receipt $from '^present after_resize_ms='
+        $observed=$t.Elapsed.TotalMilliseconds
+        [ordered]@{cycle=$restoreCycle; from=$from; observedMs=$observed; present=$present}
+    }
     while ([FixtureWindow]::IsIconic($hwnd) -ne $min) {
         Assert-Idle
         Start-Sleep -Milliseconds 25
@@ -114,6 +127,7 @@ function Resize-Preferences([int]$dx,[int]$dy,[string]$size) {
     Assert-DesktopAvailable
     Confirm-FixtureWindow
     $state.transition=$true
+    Assert-ActionAuthorization
     if (![FixtureWindow]::Resize($hwnd,$dx,$dy)) { throw 'resize' }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ([FixtureWindow]::Size($hwnd) -ne $size) {
@@ -154,11 +168,18 @@ function Save-FixtureFrame([string]$name){
   Write-FixtureLog "Client rect $($rect.right)x$($rect.bottom) native=$([FixtureWindow]::Size($hwnd))"
   if($rect.right -lt 10 -or $rect.bottom -lt 10){throw "no client area"}
   $img=[Drawing.Bitmap]::new([int]$rect.right,[int]$rect.bottom,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
-  $g=[Drawing.Graphics]::FromImage($img)
-  $dc=$g.GetHdc()
-  try{Confirm-FixtureWindow; $ok=[FixtureWindow]::PrintWindow($hwnd,$dc,3)}finally{$g.ReleaseHdc($dc);$g.Dispose()}
   try{
+   $g=[Drawing.Graphics]::FromImage($img)
+   try {
+    $dc=$g.GetHdc()
+    try {
+     Confirm-FixtureWindow
+     Assert-ActionAuthorization
+     $ok=[FixtureWindow]::PrintWindow($hwnd,$dc,3)
+    } finally { $g.ReleaseHdc($dc) }
+   } finally { $g.Dispose() }
    if(!$ok){throw 'PrintWindow failed'}
+   Confirm-FixtureWindow
    $img.Save("$root/$name.png",[Drawing.Imaging.ImageFormat]::Png)
    Write-FixtureLog "$name.png $($img.Width)x$($img.Height) length=$((Get-Item -LiteralPath "$root/$name.png").Length)"
   } finally {$img.Dispose()}
@@ -295,7 +316,9 @@ function Set-LocationChecked([int]$y){
  Confirm-FixtureWindow
  $oldSize=[FixtureWindow]::Size($hwnd)
  $state.transition=$true
- if(![FixtureWindow]::SetWindowPos($hwnd,-1,15,$y,0,0,17)){throw 'move'}
+ # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE. Never make the fixture topmost.
+ Assert-ActionAuthorization
+ if(![FixtureWindow]::SetWindowPos($hwnd,[intptr]::Zero,15,$y,0,0,21)){throw 'move'}
  $timer=[Diagnostics.Stopwatch]::StartNew()
  do{
   $r=[DesktopState+Rect]::new()
@@ -315,15 +338,17 @@ function Confirm-OrderedInput {
         if ($line -match 'message 514 ') { 'button false' }
         if ($line -match 'message 256 w=27 ') { 'escape true' }
         if ($line -match 'message 257 w=27 ') { 'escape false' }
+        if ($line -match 'message 256 w=13 ') { 'enter true' }
+        if ($line -match 'message 257 w=13 ') { 'enter false' }
     }
     $actual = foreach ($line in Get-Trace) {
         if ($caseName -in 'dpi','discard','repair' -and $line -cmatch '^event=move us=\d+ x=(\d+) y=(\d+)$') {
             "move $($Matches[1]),$($Matches[2])"
         }
-        if ($line -cmatch '^event=(button|escape) us=\d+ down=(true|false)$') { "$($Matches[1]) $($Matches[2])" }
+        if ($line -cmatch '^event=(button|escape|enter) us=\d+ down=(true|false)$') { "$($Matches[1]) $($Matches[2])" }
     }
     if (($posted -join ',') -cne ($actual -join ',')) { throw "Unexpected input. posted $posted received $actual" }
-    Write-Step "Matched $(@($actual).Count) ordered button and Escape events"
+    Write-Step "Matched $(@($actual).Count) ordered fixture events"
 }
 
 function Invoke-Fixture([string]$caseName,[string[]]$mode,[string]$contents,[scriptblock]$actions) {
@@ -338,13 +363,12 @@ function Invoke-Fixture([string]$caseName,[string[]]$mode,[string]$contents,[scr
     $before = Get-Sha $cfg
     $windowTest = $mode[0] -ceq '--window-test'
     $prefs = $mode[0] -like '--preferences-test*'
-    $trace = $prefs -or ($windowTest -and $caseName -in 'dpi','pointer')
+    $trace = $prefs -or ($windowTest -and $caseName -in 'dpi','pointer') -or $driver -ceq 'stats-delivery'
     if ($trace) { $child.F1T_FIXTURE_TRACE='1' }
     $renderer = if ($mode -like '*opengl*') { 'OpenGL' } else { 'Direct3D 11' }
     $state = @{transition=$true; exited=$false; scaleSizes=$null}
     Assert-Binary $core.artifact $exe
-    Assert-DesktopStart
-    Invoke-CommandStep $caseName $exe $mode $root -Cwd $root -Environment $child -Seconds 90 -Interact {
+    Invoke-CommandStep $caseName $exe $mode $root -Cwd $root -Environment $child -Seconds 90 -BeforeStart { Assert-DesktopStart } -Interact {
         do {
             Assert-Idle
             $proc.Refresh()
@@ -363,7 +387,11 @@ function Invoke-Fixture([string]$caseName,[string[]]$mode,[string]$contents,[scr
         Write-Step "PID=$($proc.Id) hwnd=$hwnd dpi=$dpi hz=$hz CPUs=$cpuCount sha256=$($core.artifact.sha256)"
         if ($dpi -ne 120) { throw 'BLOCKED reviewed desktop profile needs native 125%' }
         if ($windowTest) {
-            $null = Wait-Receipt 0 '^present after_resize_ms='
+            $present = Wait-Receipt 0 '^present after_resize_ms='
+            # Upper bound includes driver setup and polling. This is the offline
+            # fixture, with its own cache and no connection to a game client.
+            Write-Record "$root/startup.json" ([ordered]@{observedMs=$watch.Elapsed.TotalMilliseconds
+                present=$present; renderer=$renderer; dpi=$dpi; sha256=$core.artifact.sha256})
             $size='956x700'
         } else {
             if ($prefs) { $null=Wait-Frame 0 'size=785x522 scale=1 ' }

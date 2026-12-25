@@ -93,12 +93,45 @@ function Read-CrateNotices($crate,[string]$archive) {
     } finally { $stream.Dispose() }
 }
 
+# Cargo does not report the precompiled standard library as a crate. Pin
+# the upstream license texts and static copyright report to this release.
+function Assert-RustLibraryRelease($rust) {
+    if ($rust.rustc -cnotmatch '(?m)^release: 1\.100\.1\r?$' -or
+        $rust.rustc -cnotmatch '(?m)^commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\r?$') {
+        throw 'Unreviewed Rust library release'
+    }
+}
+
+function Get-RustLibraryNotices($rust) {
+    Assert-RustLibraryRelease $rust
+    $root=[IO.Path]::GetFullPath("$($rust.bin)/../share/doc/rust")
+    $pins=[ordered]@{
+        'COPYRIGHT-library.html'='626556344C12679D7CAB2C1AA2CE80DE01937B62C2C88C62F0650A469BE18799'
+        'licenses/MIT.txt'='B85DCD3E453D05982552C52B5FC9E0BDD6D23C6F8E844B984A88AF32570B0CC0'
+        'licenses/Apache-2.0.txt'='074E6E32C86A4C0EF8B3ED25B721CA23ACA83DF277CD88106EF7177C354615FF'
+    }
+    $files=[ordered]@{}
+    foreach ($path in $pins.Keys) {
+        Assert-PlainPath "$root/$path"
+        $bytes=[IO.File]::ReadAllBytes("$root/$path")
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -cne $pins[$path]) {
+            throw 'Unexpected Rust library notice'
+        }
+        $files[$path]=$bytes
+    }
+    @{files=$files;hashes=$pins}
+}
+
 function Get-ComponentFiles($core) {
     $log="$Artifacts/$($core.id)/evidence/build/stdout.log"
     $crates=@(Get-CompiledCrates $log $core.source.inputs['Cargo.lock'] $core.evidence['build/stdout.log'])
     $cache="$(Get-CargoRoot)/registry/cache/index.crates.io-1949cf8c6b5b557f"
     Assert-PlainPath $cache
     $notices=[Text.StringBuilder]::new()
+    $library=Get-RustLibraryNotices $core.rust
+    foreach ($path in 'licenses/MIT.txt','licenses/Apache-2.0.txt') {
+        $null=$notices.AppendLine("===== Rust 1.100.1 / $path =====").AppendLine($Utf8.GetString($library.files[$path]))
+    }
     foreach ($crate in $crates) {
         $package="$($crate.name)-$($crate.version)"
         $texts=Read-CrateNotices $crate "$cache/$package.crate"
@@ -119,11 +152,13 @@ function Get-ComponentFiles($core) {
         [ordered]@{name=$name;version=$pkg.version;revision=$pkg.revision;abi=$pkg.abi;copyright=$hash}
     })
     $index=[ordered]@{
-        scope='Cargo compiler inputs including build tools, and static vcpkg libraries. Redistribution review required.'
+        scope='Cargo compiler inputs including build tools, Rust library notices and static vcpkg libraries. Redistribution review required.'
+        rustLibrary=[ordered]@{version='1.100.1';notices=$library.hashes}
         lock=$core.source.inputs['Cargo.lock'];crates=$crates;native=$ports
     }
     [ordered]@{
         'components.json'=$Utf8.GetBytes((Get-Json $index))
         'THIRD-PARTY-NOTICES.txt'=$Utf8.GetBytes($notices.ToString())
+        'RUST-LIBRARY-COPYRIGHT.html'=$library.files['COPYRIGHT-library.html']
     }
 }

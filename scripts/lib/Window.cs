@@ -120,6 +120,8 @@ public static class DesktopState {
     var f=new Info{cb=Marshal.SizeOf<Info>()};
     var origin=new Point(0,0);
     if(!GetMonitorInfoW(MonitorFromWindow(h,2),ref m)||!GetGUIThreadInfo(thread,ref f)||!ClientToScreen(h,ref origin))throw new Exception("geometry");
+    if(!FixtureWindow.IsIconic(h) && (f.focus!=h || f.active!=h || GetForegroundWindow()!=h))
+        throw new Exception("BLOCKED fixture lost keyboard focus or activation");
     var pt=new Point(origin.X+x,origin.Y+y);
     bool visible=m.work.l<=pt.X && m.work.r>pt.X && m.work.t<=pt.Y && m.work.b>pt.Y && WindowFromPoint(pt)==h;
     string text="origin="+origin.X+","+origin.Y+" work="+m.work.l+","+m.work.t+","+m.work.r+","+m.work.b+" bounds="+m.bounds.l+","+m.bounds.t+","+m.bounds.r+","+m.bounds.b+" screen="+pt.X+","+pt.Y+" visible="+visible+" foreground="+(GetForegroundWindow()==h)+" focus="+(f.focus==h)+" active="+(f.active==h);

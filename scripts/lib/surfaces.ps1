@@ -59,14 +59,109 @@ function Stop-Sample([int]$number) {
     $start = @(Get-Trace).Count
     Send-WindowKey 9
     $line = Wait-Receipt $start '^sample seconds='
-    if (@(@(Get-Trace) -cmatch '^sample seconds=').Count -ne $number -or
-        $line -cnotmatch '^sample seconds=(\d+\.\d+) wakes=(\d+) waits=(\d+) expired=(\d+) redraws=(\d+) presents=(\d+) workers=(\d+)$') {
-        throw 'Missing or ambiguous sample'
-    }
-    $sample = [ordered]@{seconds=[double]$Matches[1]; wakes=[long]$Matches[2]; waits=[long]$Matches[3]
-        expired=[long]$Matches[4]; redraws=[long]$Matches[5]; presents=[long]$Matches[6]; workers=[long]$Matches[7]}
+    if (@(@(Get-Trace) -cmatch '^sample seconds=').Count -ne $number) { throw 'Unexpected sample count' }
+    $sample=ConvertFrom-SurfaceLine $line
     Write-Record "$root/sample-$number.json" $sample
     $sample
+}
+
+function ConvertFrom-SurfaceLine([string]$line) {
+    if ($line -cnotmatch '^sample seconds=(\d+\.\d+) wakes=(\d+) waits=(\d+) expired=(\d+) redraws=(\d+) presents=(\d+) workers=(\d+)$') {
+        throw 'Missing or ambiguous sample'
+    }
+    [ordered]@{seconds=[double]$Matches[1]; wakes=[long]$Matches[2]; waits=[long]$Matches[3]
+        expired=[long]$Matches[4]; redraws=[long]$Matches[5]; presents=[long]$Matches[6]; workers=[long]$Matches[7]}
+}
+
+function Assert-SurfaceTrace($counts,[string[]]$trace,[int]$number,[long]$runtimeMs) {
+    $lines=@($trace -cmatch '^sample seconds=')
+    $expected=if ($number -eq 1) { 1 } else { 3 }
+    if ($lines.Count -ne $expected -or $counts.seconds*1000 -gt $runtimeMs+1 -or
+        (Get-Json $counts) -cne (Get-Json (ConvertFrom-SurfaceLine $lines[$number-1]))) {
+        throw 'Sample disagrees with renderer trace'
+    }
+}
+
+# Sample only the fixture PID between the start/stop acknowledgments. The
+# renderer counts include the small command overhead, the process deltas do not.
+function Measure-Surface([int]$number,[int]$interval) {
+    Start-Sample
+    $wall=[Diagnostics.Stopwatch]::StartNew()
+    $points=@(foreach ($i in 0..6) {
+        if ($i) { Wait-Stable $interval }
+        $proc.Refresh()
+        [ordered]@{seconds=$wall.Elapsed.TotalSeconds; cpu=$proc.TotalProcessorTime.TotalSeconds
+            workingSet=$proc.WorkingSet64; privateBytes=$proc.PrivateMemorySize64}
+    })
+    $sample=Stop-Sample $number
+    $row=[ordered]@{
+        driver=$driver; scenario=$caseName; renderer=$renderer; sha256=$core.artifact.sha256
+        dpi=$dpi; hz=$hz; cpus=$cpuCount; iconic=[FixtureWindow]::IsIconic($hwnd)
+        elapsed=$points[-1].seconds-$points[0].seconds
+        cpuStart=$points[0].cpu; cpuEnd=$points[-1].cpu; cpuDelta=$points[-1].cpu-$points[0].cpu
+        wsStart=$points[0].workingSet; wsEnd=$points[-1].workingSet; points=$points; sample=$sample
+    }
+    $file=if ($number -eq 1) { 'process' } else { "process-$number" }
+    Write-Record "$root/$file.json" $row
+    Write-Host (Get-Json $row)
+    $row
+}
+
+function Assert-SurfaceRecord($row,[string]$group,[string]$case,[string]$hash,$counts) {
+    $backend=if ($group.StartsWith('gl-')) { 'OpenGL' } else { 'Direct3D 11' }
+    $minimum=if ($case -ceq 'draft') { 3 } else { 30 }
+    if ($row.driver -cne $group -or $row.scenario -cne $case -or $row.sha256 -cne $hash -or
+        $row.renderer -cne $backend -or $row.dpi -ne 120 -or $row.cpus -lt 1 -or
+        $row.iconic -isnot [bool] -or $row.iconic -ne ($case -ceq 'mincontinuous') -or
+        $row.points.Count -ne 7 -or (Get-Json $row.sample) -cne (Get-Json $counts)) {
+        throw 'Mismatched surface identity or counts'
+    }
+    $previous=$null
+    foreach ($point in $row.points) {
+        foreach ($value in $point.seconds,$point.cpu,$point.workingSet,$point.privateBytes) {
+            if (($value -isnot [long] -and $value -isnot [double] -and $value -isnot [int]) -or
+                ![double]::IsFinite($value) -or $value -lt 0) { throw 'Invalid surface metric' }
+        }
+        if (!$point.workingSet -or !$point.privateBytes -or
+            ($previous -and ($point.seconds -le $previous.seconds -or $point.cpu -lt $previous.cpu))) {
+            throw 'Invalid surface trend'
+        }
+        $previous=$point
+    }
+    $first=$row.points[0]
+    $last=$row.points[-1]
+    if ($row.elapsed -ne ($last.seconds-$first.seconds) -or $row.elapsed -lt $minimum -or
+        $row.cpuStart -ne $first.cpu -or $row.cpuEnd -ne $last.cpu -or $row.cpuDelta -ne ($last.cpu-$first.cpu) -or
+        $row.wsStart -ne $first.workingSet -or $row.wsEnd -ne $last.workingSet -or
+        $counts.seconds -lt $minimum -or $row.elapsed -gt $counts.seconds+0.001 -or $counts.presents -or $counts.expired) {
+        throw 'Invalid surface summary'
+    }
+}
+
+function Assert-PresentRecord($record,[string[]]$trace,[long]$runtimeMs,[int]$cycle=0) {
+    if ($record.observedMs -le 0 -or $record.observedMs -gt $runtimeMs -or
+        $record.present -cnotmatch '^present after_resize_ms=(\d+\.\d{3}) logical=' -or
+        [double]$Matches[1] -gt $record.observedMs+1) {
+        throw 'Missing or invalid observed present'
+    }
+    # Bind the first present to the exact startup or minimize/restore interval.
+    $minimizes=0
+    $hidden=$false
+    for ($i=0; $i -lt $trace.Count; $i++) {
+        if ($trace[$i] -cmatch '^resize .*minimized=Some\(true\)') {
+            if (!$hidden) { $minimizes++ }
+            $hidden=$true
+            $minimizedAt=$i
+        } elseif ($hidden -and $trace[$i] -cmatch '^resize .*minimized=Some\(false\)') {
+            $hidden=$false
+            $restoredAt=$i
+        } elseif ($trace[$i] -cmatch '^present after_resize_ms=' -and $minimizes -eq $cycle) {
+            if ($hidden -or $record.present -cne $trace[$i] -or ($cycle -and
+                ($record.cycle -ne $cycle -or $record.from -le $minimizedAt -or $record.from -gt $restoredAt))) { break }
+            return
+        }
+    }
+    throw 'Missing or invalid observed present interval'
 }
 
 function Test-Events([bool]$gl) {
@@ -76,14 +171,16 @@ function Test-Events([bool]$gl) {
         Save-FixtureFrame 'native'
         Set-Scale 1
         Start-Sample
+        $restores=[Collections.Generic.List[object]]::new()
         foreach ($i in 1..4) {
             Set-WindowMinimized $true
             Wait-Stable 800
-            Set-WindowMinimized $false
+            $restores.Add((Set-WindowMinimized $false -RestoreCycle $i))
             Wait-Stable 600
             Set-Scale (1+($i%3))
             Wait-Stable 500
         }
+        Write-Record "$root/restores.json" @{restores=$restores}
         $visible = Stop-Sample 1
         Save-FixtureFrame 'restored'
         Set-WindowMinimized $true
@@ -104,14 +201,14 @@ function Test-Events([bool]$gl) {
         $null = Wait-Receipt 0 '^simulated_draft_seconds=2$'
         Wait-Stable 2400
         $activeSample = Stop-Sample 1
-        Wait-Stable 250
-        Start-Sample
-        Wait-Stable 3000
-        $quiet = Stop-Sample 2
+        foreach ($number in 2,3) {
+            Wait-Stable 250
+            $quiet=(Measure-Surface $number 505).sample
+            if ($quiet.seconds -lt 3 -or $quiet.expired -or $quiet.presents) { throw 'Unexpected visible redraw' }
+        }
         Send-FixtureMessage 16
         Confirm-FixtureExit
-        if ($activeSample.presents -lt 2 -or $activeSample.seconds -lt 2 -or
-            $quiet.seconds -lt 2.95 -or $quiet.expired -or $quiet.presents) { throw 'Countdown or expiry' }
+        if ($activeSample.presents -lt 2 -or $activeSample.seconds -lt 2) { throw 'Countdown or expiry' }
     }
 }
 
@@ -137,28 +234,11 @@ function Test-InvalidSurfaces([bool]$gl) {
                 $null = Wait-Receipt 0 '^simulated_zero=true$'
             }
             Wait-Stable 5000
-            $proc.Refresh()
-            $ws0=$proc.WorkingSet64
-            $cpu0=$proc.TotalProcessorTime.TotalSeconds
-            $wall=[Diagnostics.Stopwatch]::StartNew()
-            Start-Sample
-            Wait-Stable 30150
-            $sample=Stop-Sample 1
-            $proc.Refresh()
-            $cpu1=$proc.TotalProcessorTime.TotalSeconds
-            $elapsed=$wall.Elapsed.TotalSeconds
-            $row=[ordered]@{
-                driver=$driver; scenario=$scenario; renderer=$renderer; sha256=$core.artifact.sha256
-                dpi=$dpi; hz=$hz; cpus=$cpuCount; iconic=$min; elapsed=$elapsed
-                cpuStart=$cpu0; cpuEnd=$cpu1; cpuDelta=$cpu1-$cpu0; wsStart=$ws0; wsEnd=$proc.WorkingSet64
-                sample=$sample
-            }
-            Write-Record "$root/process.json" $row
-            Write-Host (Get-Json $row)
+            $row=Measure-Surface 1 5025
             Confirm-FixtureWindow
             Send-FixtureMessage 16
             Confirm-FixtureExit
-            Assert-InvalidSample $sample ((Get-Trace) -join [char]10) $elapsed $min
+            Assert-InvalidSample $row.sample ((Get-Trace) -join [char]10) $row.elapsed $min
         }
     }
 }

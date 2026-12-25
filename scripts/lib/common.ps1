@@ -8,7 +8,7 @@ $Artifacts = Join-Path $Repo '.local-artifacts'
 $Target = 'x86_64-pc-windows-msvc'
 $CoreSteps = 'fmt','clippy','debug','release','build','whitespace','index'
 $Drivers = 'counter','counter-guard','regress','pointer','timers','dx-events','gl-events',
-    'second-dpi','gl','cache','window-guard','preference-guard','dx-perf','gl-perf','dx-perf2','gl-perf2'
+    'second-dpi','gl','cache','window-guard','preference-guard','dx-perf','gl-perf','dx-perf2','gl-perf2','stats-delivery'
 $ReceiptVersion = 'f1text.local/1'
 $Utf8 = [Text.UTF8Encoding]::new($false,$true)
 
@@ -138,7 +138,7 @@ function New-ChildInfo([string]$program,$arguments,[string]$cwd,[hashtable]$envi
 function Invoke-CommandStep {
     param([string]$Name,[string]$Program,$Arguments,[string]$Directory,
           [string]$Cwd=$Repo,[hashtable]$Environment=@{},[int]$Seconds=60,
-          [int]$Expected=0,[scriptblock]$Interact)
+          [int]$Expected=0,[scriptblock]$Interact,[scriptblock]$BeforeStart)
     $step = [ordered]@{
         name=$Name; program=$Program; arguments=$Arguments; cwd=$Cwd
         started=[datetime]::UtcNow.ToString('o'); timeout=$Seconds; expected=$Expected
@@ -157,6 +157,7 @@ function Invoke-CommandStep {
         foreach ($log in 'stdout','stderr') {
             $streams += [IO.FileStream]::new("$Directory/$log.log",'CreateNew','Write','ReadWrite',1,$true)
         }
+        if ($BeforeStart) { & $BeforeStart }
         if (!$proc.Start()) { throw "Cannot launch $Name" }
         $started = $true
         $step.pid = $proc.Id
@@ -204,7 +205,7 @@ function Invoke-CommandStep {
 }
 
 # Small, read-only discovery queries. Never consume partial output, or collect environment dumps.
-function Read-Tool([string]$program,[string[]]$arguments,[hashtable]$environment=@{}) {
+function Read-Tool([string]$program,[string[]]$arguments,[hashtable]$environment=@{},[switch]$KeepLineEndings) {
     $p = [Diagnostics.Process]::new()
     try {
         $p.StartInfo = New-ChildInfo $program $arguments $Repo $environment
@@ -217,7 +218,8 @@ function Read-Tool([string]$program,[string[]]$arguments,[hashtable]$environment
             $code = $p.ExitCode
             if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr),3000)) { throw 'Discovery pipe timeout' }
             if ($code) { throw "$program discovery exit $code $($stderr.Result)" }
-            $stdout.Result.TrimEnd([char[]](13,10))
+            if ($KeepLineEndings) { $stdout.Result }
+            else { $stdout.Result.TrimEnd([char[]](13,10)) }
         } finally {
             if (!$p.HasExited) { $p.Kill($true); $null = $p.WaitForExit(4000) }
         }

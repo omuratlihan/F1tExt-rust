@@ -27,6 +27,8 @@ Use scripts/verify-artifact.ps1 from the matching checkout to validate this arch
 and run its isolated offline Stats capture. Do not start the program with no arguments.
 Windows fonts and system graphics components are external prerequisites.
 See provenance.json for build identity and inventory.json for the payload hashes.
+See LICENSE for GPLv3 terms and warranty exclusions. See imgui-LICENSE.txt,
+THIRD-PARTY-NOTICES.txt and RUST-LIBRARY-COPYRIGHT.html for third-party credits.
 The accompanying license files do not constitute a redistribution clearance.
 '@
     New-DistributionFiles $core $provenance $instructions
@@ -53,7 +55,9 @@ Use scripts/test-distribution.ps1 with the original Core receipt in its matching
 checkout to rebuild, extract and smoke-test the archive with synthetic data.
 Windows fonts and graphics components are external prerequisites.
 See provenance.json and inventory.json for source identity and payload hashes.
-See components.json and THIRD-PARTY-NOTICES.txt for dependency information.
+See LICENSE for GPLv3 terms and warranty exclusions. See components.json,
+imgui-LICENSE.txt, THIRD-PARTY-NOTICES.txt and RUST-LIBRARY-COPYRIGHT.html
+for the dependency inventory and notices.
 Licensing and the corresponding source distribution require release review.
 '@
     New-DistributionFiles $core $provenance $instructions
@@ -62,6 +66,7 @@ Licensing and the corresponding source distribution require release review.
 function New-DistributionFiles($core,$provenance,[string]$instructions) {
     $exe = "$Artifacts/$($core.id)/candidate/f1t-rust.exe"
     Assert-Binary $core.artifact $exe
+    $instructions += [char]10 + 'F1tExt is based in part on the work of the FreeType Team (https://freetype.org/).'
     $files = [ordered]@{
         'f1t-rust.exe'=[IO.File]::ReadAllBytes($exe)
         'LICENSE'=[IO.File]::ReadAllBytes("$Repo/LICENSE")
