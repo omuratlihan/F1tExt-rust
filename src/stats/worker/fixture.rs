@@ -14,6 +14,84 @@ pub(super) fn get(endpoint: &'static str, result: Result<Value>) -> MockRequest 
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum History {
+    Initial,
+    Waiting,
+    Loading,
+    Empty,
+    Failed,
+    DetailFailed,
+    Detail,
+}
+
+// Drive the real presentation state without a worker, transport or synthetic
+// UI events. A preview cannot set an arbitrary Game ID or supply a URL.
+pub fn seed_history(
+    case: History,
+    model: &mut super::Model,
+    state: &mut super::State,
+) -> Result<()> {
+    use History::*;
+    let detail = matches!(case, Detail | DetailFailed);
+    if !detail {
+        model.matches.clear();
+        model.people.clear();
+        model.shared = None;
+    }
+    if case == Waiting {
+        model.player = Default::default();
+    }
+    if matches!(case, Initial | Waiting) {
+        return Ok(());
+    }
+    let game = detail.then(|| model.matches[0].clone());
+    let mut admitted = None;
+    state.submit(model, game.as_ref().map(|m| m.id), |request| {
+        admitted = Some(request);
+        Ok(())
+    })?;
+    if case == Loading {
+        return Ok(());
+    }
+    if let Some(game) = game
+        && case == Detail
+    {
+        let players = (0..10)
+            .map(|i| {
+                let mut player = crate::stats::Participant::default();
+                player.person = model.people[i].clone();
+                player.champion = model.matches[i].champion.clone();
+                player.team = if i < 5 { 100 } else { 200 };
+                player.lane = ["TOP", "JUNGLE", "MID", "BOT", "SUPPORT"][i % 5];
+                player.won = i < 5;
+                player.kills = i as u64 + 1;
+                player.assists = 3;
+                player.kda = format!("{}/2/3", player.kills);
+                player.gold = 8900 + i as u64 * 204;
+                player.cs = 100 + i as u64 * 13;
+                player.level = 15;
+                player
+            })
+            .collect();
+        model.detail = Some((game, players));
+    }
+    let error = if matches!(case, Failed | DetailFailed) {
+        "Synthetic read failed"
+    } else {
+        ""
+    };
+    if !state.finish(
+        &admitted.ok_or("Missing fixture receipt")?,
+        model,
+        model,
+        error,
+    ) {
+        return Err("Unexpected fixture state".into());
+    }
+    Ok(())
+}
+
 pub(super) fn player(name: &str) -> MockRequest {
     get(
         "/lol-summoner/v1/current-summoner",

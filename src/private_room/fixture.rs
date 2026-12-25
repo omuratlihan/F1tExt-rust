@@ -61,6 +61,11 @@ impl Server {
 }
 
 impl Fixture {
+    #[cfg(test)]
+    pub fn post_count(&self) -> usize {
+        self.server.posts
+    }
+
     pub fn draw(&mut self, ui: &Ui, selection: &mut BotSelection) {
         ui.window("Offline bot test")
             .position([0., 0.], Condition::Always)

@@ -26,52 +26,54 @@ function Test-Counter {
     }
 }
 
+# Physical coordinates for the compact 100% fixtures. Rust replays the critical
+# targets in a private ImGui context before any reserved Desktop campaign.
 function Test-Bots {
     Invoke-Fixture 'bots' '--bot-test' '{"offline":true}' {
         function Select-CatalogBot([int]$index) {
-            Set-FixtureClick 620 64
-            Set-FixtureClick 630 (82+16*$index)
+            Set-FixtureClick 620 74
+            Set-FixtureClick 630 (94+19*$index)
         }
         function Select-BotLevel([int]$index,[string]$name) {
-            Set-FixtureClick 620 83
+            Set-FixtureClick 620 97
             if($name){ Save-FixtureFrame $name }
-            Set-FixtureClick 630 (102+16*$index)
+            Set-FixtureClick 630 (117+19*$index)
         }
-        Set-FixtureClick 710 64
+        Set-FixtureClick 710 74
         Select-CatalogBot 0
         Select-BotLevel 0 'restricted'
         Save-FixtureFrame 'easy'
         Select-CatalogBot 1
-        Set-FixtureClick 598 103
+        Set-FixtureClick 598 120
         Save-FixtureFrame 'switched'
         Select-CatalogBot 2
-        Set-FixtureClick 620 83
-        Set-FixtureClick 598 103
+        Set-FixtureClick 620 97
+        Set-FixtureClick 598 120
         Save-FixtureFrame 'empty'
         Select-CatalogBot 3
-        Set-FixtureClick 620 83
-        Set-FixtureClick 598 103
+        Set-FixtureClick 620 97
+        Set-FixtureClick 598 120
         Save-FixtureFrame 'missing'
         Select-CatalogBot 4
-        Set-FixtureClick 620 83
-        Set-FixtureClick 598 103
+        Set-FixtureClick 620 97
+        Set-FixtureClick 598 120
         Save-FixtureFrame 'invalid'
         Select-CatalogBot 0
         Select-BotLevel 1 ''
         Select-CatalogBot 1
         Save-FixtureFrame 'preserved'
         Select-CatalogBot 0
-        Set-FixtureClick 598 103
+        Set-FixtureClick 598 120
         Save-FixtureFrame 'added'
-        Set-FixtureClick 53 63
+        Set-FixtureClick 53 74
         Save-FixtureFrame 'obsolete'
-        Set-FixtureClick 598 103
+        Set-FixtureClick 598 120
         Save-FixtureFrame 'rejected'
         Select-BotLevel 0 'reloaded'
-        Set-FixtureClick 45 83
-        Set-FixtureClick 598 103
+        Set-FixtureClick 45 97
+        Set-FixtureClick 598 120
         Save-FixtureFrame 'stale'
-        Set-FixtureClick 710 64
+        Set-FixtureClick 710 74
         Save-FixtureFrame 'new-lobby'
         Send-FixtureClose
         Confirm-FixtureExit
@@ -110,40 +112,40 @@ function Test-CaptureStates {
         switch($case) {
           'off' {
             Assert-Requests @()
-            Set-FixtureClick 12 47
+            Set-FixtureClick 12 55
             Save-FixtureFrame 'accepted'
-            Set-FixtureClick 12 47
+            Set-FixtureClick 12 55
             Save-FixtureFrame 'cleared'
             $expected=@($on,$off)
           }
           'rejected' {
             Assert-Requests @($denied)
-            Set-FixtureClick 12 63
+            Set-FixtureClick 12 74
             Save-FixtureFrame 'cleared'
-            Set-FixtureClick 12 47
+            Set-FixtureClick 12 55
             Save-FixtureFrame 'failed-enable'
-            Set-FixtureClick 250 63
+            Set-FixtureClick 250 74
             Save-FixtureFrame 'removed-while-unchecked'
             $expected=@($denied,$off,$denied,$off)
           }
           'unavailable' {
             Assert-Requests @($uncertain)
-            Set-FixtureClick 12 47
+            Set-FixtureClick 12 55
             Save-FixtureFrame 'off-unverified'
-            Set-FixtureClick 250 47
+            Set-FixtureClick 250 55
             $expected=@($uncertain,$unknown,$unknown)
           }
           'removal' {
             Assert-Requests @($on)
-            Set-FixtureClick 12 47
+            Set-FixtureClick 12 55
             Save-FixtureFrame 'removal-failed'
-            Set-FixtureClick 12 63
+            Set-FixtureClick 12 74
             Save-FixtureFrame 'explicit-retry'
             $expected=@($on,$failed,$failed)
           }
           'mismatch' {
             Assert-Requests @($monitor)
-            Set-FixtureClick 12 63
+            Set-FixtureClick 12 74
             Save-FixtureFrame 'cleared'
             $expected=@($monitor,$off)
           }
@@ -175,13 +177,13 @@ function Test-Patch {
        Write-FixtureLog "$step elapsed since process start=$([int]$ms) ms"
      }
      Write-Elapsed 'starting click'
-     $pos=47*65536+712
+     $pos=57*65536+650
      Send-FixtureMessage 512 0 $pos
      Start-Sleep -Milliseconds 70
      Send-FixtureMessage 513 1 $pos
      Start-Sleep -Milliseconds 80
      Send-FixtureMessage 514 0 $pos
-     Write-Elapsed 'WM_MOUSEMOVE/LBUTTONDOWN/UP 712,47'
+     Write-Elapsed 'WM_MOUSEMOVE/LBUTTONDOWN/UP 650,57'
      Start-Sleep -Milliseconds 140
      Write-Elapsed 'starting PrintWindow for retry frame'
      Save-FixtureFrame 'retry'

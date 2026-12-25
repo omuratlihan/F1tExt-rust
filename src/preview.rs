@@ -1,4 +1,5 @@
 //! Fixed synthetic inputs. Capture never enters the interactive event loop.
+use crate::stats::worker::fixture::{History, seed_history};
 use crate::{
     automation, automation_fixture, champ_select, counter, counter_fixture, fixture, game,
     graphics, honor, patch, postgame, reports, stats::Model, ui,
@@ -9,6 +10,14 @@ use winit::dpi::PhysicalSize;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page<'a> {
     Stats,
+    History(History),
+    Privacy,
+    SaveError,
+    Launch,
+    Settings,
+    Tools,
+    Profile,
+    Players,
     Game,
     Draft,
     Report,
@@ -27,7 +36,10 @@ struct Capture<'a> {
 
 pub fn requested(args: &[String]) -> bool {
     args.iter().any(|arg| {
-        arg != "--capture-state-test" && arg.to_ascii_lowercase().starts_with("--capture")
+        let flag = arg.to_ascii_lowercase();
+        (arg != "--capture-state-test" && flag.starts_with("--capture"))
+            || flag.starts_with("--dpi")
+            || flag == "--minimum"
     })
 }
 
@@ -56,6 +68,20 @@ fn parse(args: &[String]) -> Result<Capture<'_>, &'static str> {
     }
     let (page, path) = match rest.as_slice() {
         ["--capture-layout", path] => (Page::Stats, *path),
+        ["--capture-history", path] => (Page::History(History::Initial), *path),
+        ["--capture-waiting", path] => (Page::History(History::Waiting), *path),
+        ["--capture-loading", path] => (Page::History(History::Loading), *path),
+        ["--capture-empty", path] => (Page::History(History::Empty), *path),
+        ["--capture-failed", path] => (Page::History(History::Failed), *path),
+        ["--capture-detail-failed", path] => (Page::History(History::DetailFailed), *path),
+        ["--capture-detail", path] => (Page::History(History::Detail), *path),
+        ["--capture-privacy", path] => (Page::Privacy, *path),
+        ["--capture-save-error", path] => (Page::SaveError, *path),
+        ["--capture-settings", path] => (Page::Settings, *path),
+        ["--capture-launch", path] => (Page::Launch, *path),
+        ["--capture-tools", path] => (Page::Tools, *path),
+        ["--capture-profile", path] => (Page::Profile, *path),
+        ["--capture-players", path] => (Page::Players, *path),
         ["--capture-game", path] => (Page::Game, *path),
         ["--capture-draft", path] => (Page::Draft, *path),
         ["--capture-report", path] => (Page::Report, *path),
@@ -142,7 +168,25 @@ pub fn draft(model: &mut Model, view: &mut ui::View) {
 fn seed(page: Page<'_>) -> Result<(Model, ui::View), String> {
     let mut model = fixture();
     let mut view = ui::View::default();
-    if page != Page::Stats {
+    view.prepare_preview();
+    if page == Page::Launch {
+        model = Model::default();
+    }
+    if let Page::History(case) = page {
+        seed_history(case, &mut model, &mut view.history)?;
+    }
+    if page == Page::Privacy {
+        view.prefs.stream_proof = true;
+        view.saves.record(Ok(()));
+        view.capture = crate::capture::State::startup(true, |_| crate::capture::Outcome::Windows {
+            set: Ok(()),
+            read: Err(87),
+        });
+    }
+    if matches!(
+        page,
+        Page::Game | Page::Report | Page::Draft | Page::Automation(_)
+    ) {
         lobby(&mut model, &mut view);
     }
     if matches!(page, Page::Draft | Page::Report) {
@@ -191,6 +235,15 @@ pub fn render(args: &[String]) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let capture = parse(args)?;
     let (model, mut view) = seed(capture.page)?;
+    let tab = match capture.page {
+        Page::Stats | Page::History(_) => ui::Tab::Stats,
+        Page::Settings | Page::Privacy | Page::SaveError => ui::Tab::Settings,
+        Page::Launch => ui::Tab::Launch,
+        Page::Tools => ui::Tab::Tools,
+        Page::Profile => ui::Tab::Profile,
+        Page::Players => ui::Tab::Players,
+        _ => ui::Tab::Game,
+    };
     let logical = if capture.minimum {
         crate::preferences::MIN_WINDOW
     } else {
@@ -204,10 +257,20 @@ pub fn render(args: &[String]) -> Result<(), Box<dyn Error>> {
     // No platform input, screen reads, live workers, job dispatch, presentation or ShowWindow.
     imgui.io_mut().display_size = crate::window_state::logical_size(size, capture.scale.into());
     imgui.io_mut().display_framebuffer_scale = [capture.scale; 2];
-    for _ in 0..5 {
+    let busy =
+        (capture.page == Page::History(History::Loading)).then_some("Loading match history...");
+    for frame in 0..5 {
         window.check(size)?;
         let ui = imgui.frame();
-        let _ = view.draw(ui, &model, None, "", capture.page == Page::Stats, None);
+        if capture.page == Page::SaveError {
+            ui::save_failure(
+                ui,
+                "The settings file is read-only. The original file is unchanged.",
+                frame == 0,
+            );
+        } else {
+            let _ = view.draw(ui, &model, busy, "", Some(tab), None);
+        }
         renderer.draw(imgui.render())?;
     }
     renderer.save_frame(size, capture.path)?;
@@ -223,6 +286,8 @@ pub fn render(args: &[String]) -> Result<(), Box<dyn Error>> {
 #[test]
 fn capture_options_cannot_mix_with_interactive_or_live_modes() {
     for command in [
+        "--dpi=125",
+        "--minimum",
         "--capture-layout",
         "--capture-layout --probe",
         "--smoke --capture-game frame.ppm",

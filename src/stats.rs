@@ -129,6 +129,7 @@ pub struct Model {
     pub ranks: Vec<String>,
     pub restrictions: Vec<String>,
     pub mastery: Vec<(String, u64, u64, u64)>,
+    pub mastery_loaded: bool,
     pub detail: Option<(Match, Vec<Participant>)>,
     pub shared: Option<SharedMatches>,
     pub inspected: Option<(Person, Vec<String>)>,
@@ -627,6 +628,12 @@ impl Service {
         if self.model.player.puuid != player.puuid {
             self.clear_history();
             self.detail_ranks.clear();
+            self.model.ranks.clear();
+            self.model.mastery.clear();
+            self.model.mastery_loaded = false;
+            self.model.restrictions.clear();
+            self.model.people.clear();
+            self.clear_inspection();
         }
         self.model.player = player;
         Ok(())
@@ -853,7 +860,17 @@ impl Service {
                 self.model.inspected_notice = notice;
             }
             Job::Builds(action) => crate::builds::run(lcu, g, &mut self.model.builds, action)?,
-            Job::Control(action) => crate::controls::run(lcu, g, &mut self.model.controls, action)?,
+            Job::Control(action) => {
+                if let crate::controls::Action::ImportSettings(generation, player) = &action
+                    && (!self.model.connected
+                        || *generation != g
+                        || player.is_empty()
+                        || *player != self.model.player.puuid)
+                {
+                    return Err("Player changed. Review the backup again before importing.".into());
+                }
+                crate::controls::run(lcu, g, &mut self.model.controls, action)?;
+            }
             Job::Game(action) => crate::game::run(lcu, g, &mut self.model.game, action)?,
             Job::Draft(action) => {
                 if matches!(action, crate::champ_select::Action::Dodge(_)) {
@@ -924,6 +941,7 @@ impl Service {
             }
             Job::People => {
                 self.model.people.clear();
+                self.model.shared = None;
                 let friends = friends(lcu, g);
                 let payload = lcu.get(g, "/lol-match-history/v1/recently-played-summoners")?;
                 let rows = if payload.is_array() {
@@ -948,6 +966,7 @@ impl Service {
                 self.model.people = people;
             }
             Job::Rank => {
+                self.model.ranks.clear();
                 self.model.ranks = rank_lines(&lcu.get(g, RANKED)?)?;
             }
             Job::Restrictions => {
@@ -961,6 +980,7 @@ impl Service {
             }
             Job::Mastery => {
                 self.model.mastery.clear();
+                self.model.mastery_loaded = false;
                 self.load_champions(lcu);
                 let v = lcu.get(g, MASTERY)?;
                 let rows = if v.is_array() {
@@ -983,6 +1003,7 @@ impl Service {
                     .collect();
                 rows.sort_by_key(|v| std::cmp::Reverse(v.2));
                 self.model.mastery = rows;
+                self.model.mastery_loaded = true;
             }
             Job::Detail(id) => {
                 let m = self
@@ -1098,6 +1119,60 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_backup_confirmation_is_rejected_before_reading_files_or_contacting_client() {
+        let mut lcu = Lcu::mocked([]);
+        let mut service = Service::default();
+        service.reset(3, true);
+        service.model.player.puuid = "current".into();
+        for (generation, player) in [(3, "other"), (2, "current"), (3, "")] {
+            let import = crate::controls::Action::ImportSettings(generation, player.into());
+            let err = service.run(&mut lcu, Job::Control(import)).unwrap_err();
+            assert!(err.starts_with("Player changed"));
+        }
+        lcu.assert_mock_complete();
+    }
+
+    #[test]
+    fn failed_rank_refresh_and_player_change_drop_only_obsolete_results() {
+        use crate::lcu::MockRequest;
+        use serde_json::json;
+        let mut lcu = Lcu::mocked([
+            MockRequest {
+                method: reqwest::Method::GET,
+                endpoint: RANKED,
+                body: None,
+                result: Err("Client request timed out".into()),
+            },
+            MockRequest {
+                method: reqwest::Method::GET,
+                endpoint: "/lol-summoner/v1/current-summoner",
+                body: None,
+                result: Ok(json!({"gameName":"New","puuid":"new"})),
+            },
+        ]);
+        let mut service = Service::default();
+        service.reset(1, true);
+        service.model = crate::fixture();
+        service.model.generation = 1;
+        service.model.ranks.push("Old rank".into());
+        service.model.mastery_loaded = true;
+        service.model.mastery.push(("Ashe".into(), 2, 3, 4));
+        service.model.restrictions.push("Old response".into());
+        service.model.inspected_id = 42;
+        service.model.inspected = Some((service.model.player.clone(), vec![]));
+        assert!(service.run(&mut lcu, Job::Rank).is_err());
+        assert!(service.model.ranks.is_empty());
+        assert!(!service.model.matches.is_empty() && service.model.mastery_loaded);
+        service.identify(&mut lcu).unwrap();
+        assert_eq!(service.model.player.puuid, "new");
+        assert!(service.model.matches.is_empty() && service.model.people.is_empty());
+        assert!(service.model.mastery.is_empty() && !service.model.mastery_loaded);
+        assert!(service.model.shared.is_none() && service.model.restrictions.is_empty());
+        assert!(service.model.inspected.is_none() && service.model.inspected_id == 0);
+        lcu.assert_mock_complete();
+    }
 
     #[test]
     fn unsuccessful_info_lookup_clears_the_previous_social_target() {

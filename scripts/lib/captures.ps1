@@ -41,7 +41,7 @@ function Invoke-Capture([string]$label,[string[]]$options,[string]$atlas='built'
     $hash
 }
 
-$StatsReference = '7F81FBEA6FC4405ADB0324FD7EE14BEE078A99F8D67F1F75E043578603A670E1'
+$StatsReference = 'C336C5CDBD81D7F4A2DF6843B6E9844E173D88AE09CAE2E8DF030D59143E5721'
 function Test-Layouts {
     $hash = Invoke-Capture stats @('--capture-layout','frame.ppm','--no-font-cache')
     if ($hash -cne $StatsReference) { throw 'Changed reference layout. Review before updating the profile.' }

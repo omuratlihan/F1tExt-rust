@@ -195,6 +195,10 @@ impl Graphics {
 fn prepare_context(font_cache: bool) -> (imgui::Context, Option<Cache>) {
     let mut imgui = imgui::Context::create();
     imgui.set_ini_filename(None);
+    imgui
+        .io_mut()
+        .config_flags
+        .insert(imgui::ConfigFlags::NAV_ENABLE_KEYBOARD);
     crate::ui::theme(imgui.style_mut());
     imgui
         .fonts()
@@ -287,7 +291,14 @@ impl Renderer {
                     gl.renderer.gl_context().clear_color(0., 0., 0., 1.);
                     gl.renderer.gl_context().clear(glow::COLOR_BUFFER_BIT);
                 }
-                gl.renderer.render(data)
+                // An auto-sized modal can spend its first frame measuring with
+                // no draw lists. imgui 0.12 assumes a non-null pointer even for
+                // that empty slice. The cleared frame is already complete.
+                if data.draw_lists_count() == 0 {
+                    Ok(())
+                } else {
+                    gl.renderer.render(data)
+                }
             }
         }
     }
@@ -332,7 +343,8 @@ impl Renderer {
                 }
             }
         }
-        if pixels.chunks_exact(3).all(|rgb| rgb == &pixels[..3]) {
+        let (colors, _) = pixels.as_chunks::<3>();
+        if colors.iter().all(|rgb| *rgb == colors[0]) {
             return Err("Blank synthetic frame".into());
         }
         let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);

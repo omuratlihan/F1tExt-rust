@@ -11,6 +11,8 @@ use std::{
     slice,
 };
 
+pub const PRIMARY_FONT: &str = "segoeui.ttf";
+pub const SIZE: f32 = 16.;
 pub const FALLBACK_FONTS: [&str; 7] = [
     "seguiemj.ttf",
     "segoeuib.ttf",
@@ -48,7 +50,8 @@ impl Cache {
         executable.len().hash(&mut signature);
         executable.modified().ok()?.hash(&mut signature);
         let directory = font_directory();
-        for name in FALLBACK_FONTS {
+        SIZE.to_bits().hash(&mut signature);
+        for name in std::iter::once(PRIMARY_FONT).chain(FALLBACK_FONTS) {
             name.hash(&mut signature);
             match directory.join(name).metadata() {
                 Ok(metadata) => {
@@ -149,7 +152,7 @@ impl Cache {
             let atlas = context.fonts().raw_mut();
             let font = &mut *sys::ImFontAtlas_AddFontDefault(atlas, ptr::null());
             font.ContainerAtlas = atlas;
-            font.FontSize = 13.;
+            font.FontSize = SIZE;
             font.Ascent = f32::from_bits(ascent);
             font.Descent = f32::from_bits(descent);
             font.FallbackChar = fallback;

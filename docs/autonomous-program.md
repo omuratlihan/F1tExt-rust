@@ -12,7 +12,7 @@ at `57a1d98503780daa51474c46947070552bfe58d2` remains on
 | Increment | Acceptance | State and owner |
 | --- | --- | --- |
 | A. Recovery and isolation | Baseline tests, protected fixtures and a shared lease | Implemented, native acceptance deferred |
-| B–D. Interface and reliability | Review the real views at minimum size, deterministic state tests and two read-only reviews | Engineering, next |
+| B–D. Interface and reliability | Real views at minimum size, deterministic state tests and two read-only reviews | Navigation, Stats and Settings reviewed. Game and other tabs next |
 | E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | Engineering and reviewer, pending |
 | Release | Verified private bundle, licensing, real-client policy and compatibility evidence | Owner and release reviewer, blocked |
 
@@ -89,4 +89,33 @@ controls), `tools/ci/test-hosted.ps1` (95 simulations) and `tools/ci/verify-draf
 (local policy and pinned actionlint). OFFSCREEN/SYNTHETIC previews of Stats, Game,
 Draft and report review matched between DX11 and OpenGL at 765 × 560. Inspected
 all four. The Stats PPM hash matched the previous `7F81FBEA…` reference.
-Next, improve navigation, Stats and Settings against the same scenarios.
+Checkpoint `ce7ea5b56d754c2d0984e302b3abf7eb08b5bb57`, tree
+`57729013536db0d33c8cb60d923767075a48d014`.
+
+### B. Navigation, Stats and Settings
+
+Started from the A checkpoint. Segoe UI is loaded from Windows with a bundled
+ImGui fallback. The changed font and size invalidate old caches. Use Ctrl plus
+the visible tab number when outside a text edit. Tabs and the capture warning
+stay visible while the page scrolls. The header distinguishes waiting for a
+client, waiting for a player, patch progress, pending writes and saved settings.
+
+Stats keeps the worker and its receipt checks. Refresh, empty results, failed
+reads and retry now have separate presentations. A new detail preview exposed
+an invalid empty slice in imgui 0.12's unsorted table binding. The UI now checks
+the count before copying one sort key. Another empty-list failure occurred on
+OpenGL while measuring the first save dialog frame. A cleared frame now needs
+no draw-list iteration. The two development failures remain in private receipts.
+After repairs, the five 765 × 560 OFFSCREEN/SYNTHETIC frames for Stats, detail,
+Settings, uncertain capture and save recovery matched across both renderers.
+Inspected the pixels before changing the reference to `C336C5CD…`. Also inspected
+765 × 500 logical layouts at simulated 100% and 125%.
+
+Review A required worker admission errors, local notices and binding backup
+imports to the confirmed player through dispatch. Review B required revalidated
+installation targets, safe editing and close, fixed capture warnings and updated
+fixture coordinates. Both rechecked the fixes. Tests drive only a private ImGui
+context and a synthetic bot service. This does not qualify native interaction.
+Development `cargo test --locked --offline` exited 0 with 188 tests, including all
+172 baseline names. `cargo clippy --all-targets --locked --offline -- -D warnings`
+exited 0. Retain the independent full Core and reserved Desktop gates.

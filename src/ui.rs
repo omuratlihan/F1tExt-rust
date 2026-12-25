@@ -1,3 +1,10 @@
+#[cfg(test)]
+mod interaction;
+mod navigation;
+mod settings;
+mod statistics;
+pub use navigation::Tab;
+
 use crate::champ_select::{Action as Draft, Panel as DraftPanel};
 use crate::controls::Action;
 use crate::game::{Action as Lobby, POSITIONS};
@@ -5,7 +12,7 @@ use crate::palette;
 use crate::preferences::{CloseAction, SaveState};
 use crate::private_room::{Bot, Bots, RoomMode};
 use crate::stats::{self, Job, Model};
-use imgui::{StyleColor, TableFlags as T, Ui, WindowFlags};
+use imgui::{StyleColor, TableFlags as T, Ui};
 
 pub fn theme(s: &mut imgui::Style) {
     s.window_padding = [4., 3.];
@@ -14,24 +21,24 @@ pub fn theme(s: &mut imgui::Style) {
     s.item_inner_spacing = [4., 3.];
     s.cell_padding = [4., 2.];
     s.scrollbar_size = 13.;
-    s.grab_min_size = 16.;
+    s.grab_min_size = 14.;
     s.window_border_size = 1.;
     s.child_border_size = 1.;
     s.popup_border_size = 1.;
     s.frame_border_size = 1.;
-    s.tab_border_size = 1.;
-    s.window_rounding = 0.;
-    s.child_rounding = 0.;
-    s.popup_rounding = 0.;
-    s.frame_rounding = 0.;
-    s.scrollbar_rounding = 0.;
-    s.grab_rounding = 0.;
-    s.tab_rounding = 0.;
+    s.tab_border_size = 0.;
+    s.window_rounding = 4.;
+    s.child_rounding = 4.;
+    s.popup_rounding = 5.;
+    s.frame_rounding = 3.;
+    s.scrollbar_rounding = 5.;
+    s.grab_rounding = 3.;
+    s.tab_rounding = 4.;
     s.button_text_align = [0.5, 0.5];
     s.selectable_text_align = [0.5, 0.5];
-    s.anti_aliased_lines = false;
+    s.anti_aliased_lines = true;
     s.anti_aliased_lines_use_tex = false;
-    s.anti_aliased_fill = false;
+    s.anti_aliased_fill = true;
     palette::apply(s);
 }
 
@@ -58,41 +65,41 @@ fn cells(ui: &Ui, values: &[String]) {
         ui.text(v);
     }
 }
-fn result(ui: &Ui, win: bool) {
-    ui.text_colored(
-        if win { palette::WIN } else { palette::LOSS },
-        if win { "Win" } else { "Loss" },
-    );
-}
-
-fn short_number(value: u64) -> String {
-    if value >= 1000 {
-        format!("{:.1}k", value as f64 / 1000.)
+fn status_color(message: &str) -> palette::Color {
+    let text = message.to_ascii_lowercase();
+    let includes = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if includes(&[
+        "unknown",
+        "unverified",
+        "unconfirmed",
+        "timeout",
+        "may have",
+        "waiting",
+    ]) {
+        palette::PENDING
+    } else if includes(&[
+        "fail",
+        "could not",
+        "error",
+        "rejected",
+        "not sent",
+        "not queued",
+        "not saved",
+        "unavailable",
+        "denied",
+    ]) {
+        palette::STATUS_ERROR
     } else {
-        value.to_string()
+        // Free-form notices cannot establish success. Confirmed operations have typed outcomes.
+        palette::STATUS
     }
 }
 
 fn status(ui: &Ui, message: &str) {
-    if message.is_empty() {
-        return;
+    if !message.is_empty() {
+        let _color = ui.push_style_color(StyleColor::Text, status_color(message));
+        ui.text_wrapped(message);
     }
-    let text = message.to_ascii_lowercase();
-    let color = if ["fail", "could not", "error"]
-        .iter()
-        .any(|word| text.contains(word))
-    {
-        palette::STATUS_ERROR
-    } else if ["completed", "updated", "deleted", "sent", "exported"]
-        .iter()
-        .any(|word| text.contains(word))
-    {
-        palette::STATUS_SUCCESS
-    } else {
-        palette::STATUS
-    };
-    let _color = ui.push_style_color(StyleColor::Text, color);
-    ui.text_wrapped(message);
 }
 
 // Draw instead of the tabs so a previous popup, disabled group or input losing
@@ -136,40 +143,41 @@ pub fn save_failure(ui: &Ui, error: &str, open: bool) -> Option<CloseAction> {
 }
 
 fn section(ui: &Ui, label: &str) {
-    // Match the C++ reference's SeparatorText geometry.
-    const PAD_X: f32 = 20.;
-    const PAD_Y: f32 = 3.;
-    const THICKNESS: f32 = 3.;
+    ui.spacing();
+    ui.text_colored(palette::ACCENT, label);
+    ui.same_line_with_spacing(0., 10.);
     let [x, y] = ui.cursor_screen_pos();
-    let width = ui.content_region_avail()[0];
-    let [text_width, text_height] = ui.calc_text_size(label);
-    let height = text_height + 2. * PAD_Y;
-    let middle = (y + height * 0.5).ceil();
-    let style = ui.clone_style();
-    let gap = style.item_spacing[0];
-    let draw = ui.get_window_draw_list();
-    let [r, g, b, a] = style.colors[StyleColor::Separator as usize];
-    let color = [r, g, b, a * style.alpha];
-    draw.add_line([x, middle], [x + PAD_X - gap, middle], color)
-        .thickness(THICKNESS)
+    let width = ui.content_region_avail()[0].max(0.);
+    let h = ui.text_line_height();
+    let middle = y + (h * 0.5).floor();
+    ui.get_window_draw_list()
+        .add_line([x, middle], [x + width, middle], palette::RULE)
         .build();
-    let end = x + PAD_X + text_width + gap;
-    if end < x + width {
-        draw.add_line([end, middle], [x + width, middle], color)
-            .thickness(THICKNESS)
-            .build();
-    }
-    let [r, g, b, a] = style.colors[StyleColor::Text as usize];
-    draw.add_text([x + PAD_X, y + PAD_Y], [r, g, b, a * style.alpha], label);
-    ui.dummy([width, height]);
+    ui.dummy([width, h]);
 }
 
 fn help(ui: &Ui, description: &str) {
     ui.same_line();
     ui.text_disabled("(?)");
-    if ui.is_item_hovered() {
-        ui.tooltip_text(description);
+    if ui.is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
+        ui.tooltip(|| {
+            let _wrap = ui.push_text_wrap_pos_with_pos(360.);
+            ui.text_wrapped(description);
+        });
     }
+}
+
+fn cancel(ui: &Ui) -> bool {
+    let clicked = ui.button("Cancel");
+    ui.set_item_default_focus();
+    clicked || ui.is_key_pressed_no_repeat(imgui::Key::Escape)
+}
+
+fn primary(ui: &Ui, label: &str) -> bool {
+    let _base = ui.push_style_color(StyleColor::Button, [0.09, 0.34, 0.34, 1.]);
+    let _hover = ui.push_style_color(StyleColor::ButtonHovered, [0.12, 0.43, 0.42, 1.]);
+    let _border = ui.push_style_color(StyleColor::Border, [0.18, 0.54, 0.51, 1.]);
+    ui.button(label)
 }
 
 fn inline_slider(
@@ -376,7 +384,7 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
     ui.set_next_item_width((width / 7.).floor());
     let second = ui.combo_simple_string("##secondRole", &mut view.prefs.roles[1], &POSITIONS);
     if first || second {
-        view.local_status = view.prefs.save().err().unwrap_or_default();
+        view.saves.record(view.prefs.save());
     }
     ui.same_line();
     if ui.button("Pick roles") {
@@ -454,7 +462,7 @@ fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str)
             &mut view.prefs.multi_search,
             &crate::champ_select::SEARCH_SITES,
         ) {
-            view.local_status = view.prefs.save().err().unwrap_or_default();
+            view.saves.record(view.prefs.save());
         }
     }
     {
@@ -1527,8 +1535,11 @@ pub struct View {
     pub local_status: String,
     pub saves: SaveState,
     pub client_request: Option<u32>,
-    cleanup_pending: Option<bool>,
+    cleanup_pending: Option<crate::windows_ops::Maintenance>,
+    import_pending: Option<(u64, String)>,
     install_initialized: bool,
+    install_edit: String,
+    install_status: String,
     status: String,
     profile_status: String,
     display_rank: [usize; 3],
@@ -1556,11 +1567,50 @@ pub struct View {
     detail_scrollbar: bool,
 }
 impl View {
+    // A full worker queue is an immediate refusal, not a request in flight.
+    // Background Counter polling retains its existing scheduling policy.
+    pub fn submit(
+        &mut self,
+        requests: &stats::worker::Requests,
+        model: &Model,
+        job: Job,
+        loading: &mut Option<&'static str>,
+        error: &mut String,
+    ) -> bool {
+        let background = matches!(&job, Job::CounterPickable(..));
+        let bot_job = matches!(&job, Job::AddBot(_) | Job::LoadBots | Job::CreateRoom(_));
+        let label = job.label();
+        match requests.submit(model, &mut self.history, job) {
+            Err(_) if background => return false,
+            Err(message) => {
+                self.bot_selection.foreground = bot_job;
+                *error = if bot_job {
+                    "Bot request not queued. Check the connection and retry.".into()
+                } else {
+                    message.into()
+                };
+            }
+            Ok(()) if background => {
+                self.counter_pickable_needed = false;
+                self.counter_pickable_pending = true;
+            }
+            Ok(()) => {
+                error.clear();
+                self.bot_selection.foreground = bot_job;
+                *loading = Some(label);
+            }
+        }
+        true
+    }
+
     pub fn reset_session(&mut self) {
         self.ready.clear_session();
         *self = Self {
             session: self.session,
             prefs: std::mem::take(&mut self.prefs),
+            install_initialized: self.install_initialized,
+            install_edit: std::mem::take(&mut self.install_edit),
+            install_status: std::mem::take(&mut self.install_status),
             capture: std::mem::take(&mut self.capture),
             saves: std::mem::take(&mut self.saves),
             local_status: std::mem::take(&mut self.local_status),
@@ -1793,7 +1843,7 @@ impl View {
         let open = ui.collapsing_header("Manage builds & runes", imgui::TreeNodeFlags::empty());
         if open != self.prefs.builds_open {
             self.prefs.builds_open = open;
-            self.local_status = self.prefs.save().err().unwrap_or_default();
+            self.saves.record(self.prefs.save());
         }
         if !open {
             return None;
@@ -2516,173 +2566,6 @@ impl View {
         action.map(Job::Control)
     }
 
-    fn capture_warning(&self, ui: &Ui) {
-        if let Some(warning) = self.capture.warning() {
-            ui.text_colored(palette::STATUS_ERROR, warning);
-        }
-    }
-
-    fn capture_setting(&mut self, ui: &Ui) {
-        let preference = self.prefs.stream_proof;
-        let mut requested = preference;
-        if ui.checkbox("Windows capture preference", &mut requested) {
-            self.capture.pending = Some(requested);
-        }
-        if !preference && self.capture.may_need_removal() {
-            ui.same_line();
-            if ui.small_button("Request removal") {
-                self.capture.pending = Some(false);
-            }
-        }
-        {
-            let color = if self.capture.warning().is_some() {
-                palette::STATUS_ERROR
-            } else {
-                palette::STATUS
-            };
-            let _color = ui.push_style_color(StyleColor::Text, color);
-            ui.text_wrapped(self.capture.status(preference));
-        }
-        ui.text_wrapped("On asks Windows to exclude this window from supported captures. Recording is still possible.");
-    }
-
-    pub fn capture_fixture(&mut self, ui: &Ui) {
-        ui.window("Settings | Offline simulation")
-            .position([0., 0.], imgui::Condition::Always)
-            .size(ui.io().display_size, imgui::Condition::Always)
-            .flags(WindowFlags::NO_SAVED_SETTINGS | WindowFlags::NO_MOVE | WindowFlags::NO_RESIZE)
-            .build(|| {
-                ui.text("Simulated Windows responses. No system setting or preferences file is changed.");
-                ui.separator();
-                self.capture_warning(ui);
-                self.capture_setting(ui);
-            });
-    }
-
-    fn settings(&mut self, ui: &Ui, model: &Model, loading: Option<&str>) -> Option<Job> {
-        if ui.checkbox("Auto-rename", &mut self.prefs.auto_rename) {
-            self.local_status = self.prefs.save().err().unwrap_or_default();
-        }
-        help(ui, "Automatically renames the program on launch.");
-        self.capture_setting(ui);
-        if ui.checkbox("Launch client without admin", &mut self.prefs.no_admin) {
-            self.local_status = self.prefs.save().err().unwrap_or_default();
-        }
-        if ui.button("Reset window size") {
-            self.reset_window = true;
-        }
-        ui.same_line();
-        let [width, height] = ui.io().display_size;
-        ui.text(format!("{width:.0}x{height:.0}"));
-        ui.separator();
-        ui.text("League path:");
-        if !self.install_initialized {
-            self.install_initialized = true;
-            if self.prefs.install.is_empty()
-                && let Some(path) = crate::lcu::detect_league_installation()
-            {
-                self.prefs.install = path.to_string_lossy().into();
-            }
-        }
-        ui.set_next_item_width((ui.content_region_avail()[0] - 185.).max(200.));
-        let entered = ui
-            .input_text("##leaguePath", &mut self.prefs.install)
-            .enter_returns_true(true)
-            .build();
-        let mut save_path = entered || ui.is_item_deactivated_after_edit();
-        ui.same_line();
-        if ui.button("Try to auto detect path") {
-            if let Some(path) = crate::lcu::detect_league_installation() {
-                self.prefs.install = path.to_string_lossy().into();
-                save_path = true;
-            } else {
-                self.local_status =
-                    "Could not detect the League installation. Enter its path above.".into();
-                save_path = false;
-            }
-        }
-        if save_path {
-            self.local_status =
-                if self.prefs.install.trim().is_empty() || self.prefs.install_path().is_some() {
-                    self.prefs
-                        .save()
-                        .err()
-                        .unwrap_or_else(|| "Path saved. Restart F1t to reconnect using it.".into())
-                } else {
-                    "Select the folder containing LeagueClient.exe".into()
-                };
-        }
-        if crate::lcu::selected_process() != 0 && ui.button("Use default client") {
-            self.client_request = Some(0);
-        }
-        ui.separator();
-        ui.text("In-game settings backup:");
-        ui.same_line();
-        let mut action = None;
-        {
-            let _disabled = ui.begin_disabled(!model.connected || loading.is_some());
-            if ui.button("Export") {
-                action = Some(Job::Control(Action::ExportSettings));
-            }
-            ui.same_line();
-            if ui.button("Import") {
-                ui.open_popup("Import settings");
-            }
-            ui.modal_popup("Import settings", || {
-                ui.text("Replace current game and input settings with the available backup?");
-                if ui.button("Import backup") {
-                    action = Some(Job::Control(Action::ImportSettings));
-                    ui.close_current_popup();
-                }
-                ui.same_line();
-                if ui.button("Cancel") {
-                    ui.close_current_popup();
-                }
-            });
-        }
-        help(
-            ui,
-            "Backs up keybinds, HUD scale and other in-game options. Both versions use F1tExt/game_settings_backup.JSON. Import also accepts an older F1tRust backup when no shared backup exists.",
-        );
-        ui.separator();
-        ui.text_disabled("Clean logs closes the Riot/League clients first.");
-        let _disabled = ui.begin_disabled(loading.is_some());
-        for (index, (label, clean)) in [("Clean logs", true), ("Force close client", false)]
-            .into_iter()
-            .enumerate()
-        {
-            if index != 0 {
-                ui.same_line();
-            }
-            if ui.button(label) {
-                self.cleanup_pending = Some(clean);
-                ui.open_popup("Confirm client maintenance");
-            }
-        }
-        if let Some(_modal) = ui.begin_modal_popup("Confirm client maintenance") {
-            ui.text(if self.cleanup_pending == Some(true) {
-                "Close the client and remove its logs and disposable cache?"
-            } else {
-                "Force close this League and Riot client installation?"
-            });
-            if ui.button("Confirm") {
-                action = self
-                    .cleanup_pending
-                    .take()
-                    .map(|clean| Job::Control(Action::Cleanup(clean)));
-                ui.close_current_popup();
-            }
-            ui.same_line();
-            if ui.button("Cancel") {
-                self.cleanup_pending = None;
-                ui.close_current_popup();
-            }
-        }
-        status(ui, &self.local_status);
-        ui.text_colored([0.6, 0.6, 0.6, 1.], "Original Developer: omur");
-        action
-    }
-
     fn launch(&mut self, ui: &Ui) -> Option<Job> {
         if ui.button("Launch client") {
             self.status = self
@@ -2736,7 +2619,7 @@ impl View {
                     .build()
                 {
                     self.prefs.set_locale(code);
-                    self.status = self.prefs.save().err().unwrap_or_default();
+                    self.saves.record(self.prefs.save());
                 }
             }
         }
@@ -2748,751 +2631,107 @@ impl View {
             .build()
             || ui.is_item_deactivated_after_edit()
         {
-            self.status = self.prefs.save().err().unwrap_or_default();
+            self.saves.record(self.prefs.save());
         }
         let legacy = ui.button("Launch legacy client");
         status(ui, &self.status);
         legacy.then_some(Job::Control(Action::LaunchLegacy))
     }
 
-    pub fn draw(
+    pub fn prepare_preview(&mut self) {
+        // Synthetic Settings must never inspect the host installation.
+        self.install_initialized = true;
+    }
+
+    fn players(
         &mut self,
         ui: &Ui,
         model: &Model,
         loading: Option<&str>,
         error: &str,
-        prefer_stats: bool,
-        fixture_help: Option<&str>,
     ) -> Option<Job> {
         let mut action = None;
-        self.game_visible = false;
-        self.misc_visible = false;
-        self.process_menu_open = false;
-        ui.window("##F1t")
-            .position([0., 0.], imgui::Condition::Always)
-            .size(ui.io().display_size, imgui::Condition::Always)
-            .flags(
-                WindowFlags::NO_TITLE_BAR
-                    | WindowFlags::NO_MOVE
-                    | WindowFlags::NO_RESIZE
-                    | WindowFlags::NO_SAVED_SETTINGS,
-            )
-            .build(|| {
-                ui.text(format!(
-                    "{} - {} | {}",
-                    crate::APP_NAME,
-                    if !self.display_patch.is_empty() && model.connected {
-                        self.display_patch.as_str()
-                    } else {
-                        self.patch.version().unwrap_or("-")
-                    },
-                    if model.connected {
-                        format!("Connected to: {}", model.player.name)
-                    } else {
-                        "Waiting for League client".into()
-                    }
-                ));
-                let [x, y] = ui.cursor_pos();
-                ui.set_cursor_pos([x, y - 2.]);
-                ui.separator();
-                status(ui, &self.saves.error);
-                self.capture_warning(ui);
-                if let Some(help) = fixture_help {
-                    ui.text("Offline fixture | Game | Champ select");
-                    ui.separator();
-                    ui.text("Bottom lane");
-                    // Both isolated Counter fixtures seed a fixed pickable list.
-                    if let Some(Job::CounterPickable(_, session, attempt)) = counter_controls(ui, model, self) {
-                        self.counter_pickable_needed = false;
-                        self.counter_pickable_pending = true;
-                        self.finish_availability(model, session, attempt, String::new());
-                    }
-                    ui.separator();
-                    ui.text_disabled(help);
-                    return;
-                }
-                if let Some(_tabs) = ui.tab_bar("##tabs") {
-                    if !model.connected {
-                        if let Some(_tab) = ui.tab_item("Launch") {
-                            action = self.launch(ui);
-                        }
-                    } else {
-                        if let Some(_tab) = ui.tab_item("Game") {
-                            self.game_visible = true;
-                            let _disabled =
-                                ui.begin_disabled(loading.is_some() || !model.connected);
-                            action = game(ui, model, self, loading, error);
-                        }
-                        if let Some(_tab) = ui.tab_item("Profile") {
-                            self.message(ui, model, loading, error);
-                            let _disabled = ui.begin_disabled(loading.is_some());
-                            action = self.profile(ui, model, loading.is_some());
-                        }
-                        if let Some(_tab) = ui.tab_item("Info") {
-                            if let Some(label) = loading {
-                                ui.text_disabled(label);
-                            }
-                            let _disabled =
-                                ui.begin_disabled(loading.is_some() || !model.connected);
-                            ui.set_next_item_width(130.);
-                            ui.combo_simple_string(
-                                "##lookupType",
-                                &mut self.lookup_type,
-                                &["Riot ID", "PUUID", "Summoner ID"],
-                            );
-                            ui.same_line();
-                            ui.set_next_item_width((ui.content_region_avail()[0] - 160.).max(180.));
-                            let entered = ui
-                                .input_text("##lookup", &mut self.prefs.player_name)
-                                .hint(["Name#TAG", "Player PUUID", "Summoner ID"][self.lookup_type])
-                                .enter_returns_true(true)
-                                .build();
-                            if ui.is_item_deactivated_after_edit() {
-                                self.local_status = self.prefs.save().err().unwrap_or_default();
-                            }
-                            ui.same_line();
-                            if ui.button("Search") || entered {
-                                action = Some(match self.lookup_type {
-                                    0 => Job::Inspect(Some(self.prefs.player_name.clone())),
-                                    mode => Job::InspectById(
-                                        mode == 1,
-                                        self.prefs.player_name.clone(),
-                                    ),
-                                });
-                            }
-                            ui.same_line();
-                            if ui.button("Me") {
-                                action = Some(Job::Inspect(None));
-                            }
-                            if let Some((player, _)) = &model.inspected {
-                                section(ui, "Player");
-                                ui.text(&player.name);
-                                ui.text_disabled(format!("Summoner ID: {}", model.inspected_id));
-                            }
-                            {
-                                let _disabled = ui.begin_disabled(model.inspected.is_none());
-                                for (label, op) in [
-                                    ("Invite to lobby", stats::Social::Lobby),
-                                    ("Invite to friends", stats::Social::Friend),
-                                    ("Add to block list", stats::Social::Block),
-                                ] {
-                                    if ui.button(label) {
-                                        action = Some(Job::Social(op));
-                                    }
-                                    ui.same_line();
-                                }
-                                if ui.button("Rank") {
-                                    action = Some(Job::InspectRank);
-                                }
-                                help(
-                                    ui,
-                                    "Real ranked stats of the looked-up player, read from /lol-ranked/v1/ranked-stats/{puuid}",
-                                );
-                            }
-                            if let Some((_, ranks)) = &model.inspected
-                                && !ranks.is_empty()
-                            {
-                                ui.text_wrapped(ranks.join("\n"));
-                            }
-                            if loading.is_none() {
-                                status(
-                                    ui,
-                                    if error.is_empty() { model.inspected_notice } else { error },
-                                );
-                            }
-                            if ui.button("Copy to clipboard") {
-                                ui.set_clipboard_text(model.inspected_json.as_ref());
-                            }
-                            if !model.inspected_json.is_empty() {
-                                let mut json = model.inspected_json.to_string();
-                                ui.input_text_multiline("##infoResult", &mut json, [-1., 350.])
-                                    .read_only(true)
-                                    .build();
-                            }
-                        }
-                        let flags = if self.opened || !prefer_stats {
-                            imgui::TabItemFlags::empty()
-                        } else {
-                            imgui::TabItemFlags::SET_SELECTED
-                        };
-                        if let Some(_tab) = ui.tab_item_with_flags("Stats", None, flags) {
-                            action = self.stats_page(ui, model, loading, error);
-                        }
-                        self.opened = true;
-                        if let Some(_tab) = ui.tab_item("Misc") {
-                            self.misc_visible = true;
-                            if let Some(label) = loading {
-                                ui.text_disabled(label);
-                            } else {
-                                status(ui, &model.controls.misc_notice);
-                                if !error.is_empty() && error != model.controls.misc_notice {
-                                    status(ui, error);
-                                }
-                            }
-                            let _disabled = ui.begin_disabled(loading.is_some());
-                            action = self.misc(ui, model, loading.is_some());
-                        }
-                    }
-                    if let Some(_tab) = ui.tab_item("Settings") {
-                        self.message(ui, model, loading, error);
-                        action = self.settings(ui, model, loading);
-                    }
-                }
-            });
-        action
-    }
-
-    pub fn stats_page(
-        &mut self,
-        ui: &Ui,
-        m: &Model,
-        loading: Option<&str>,
-        error: &str,
-    ) -> Option<Job> {
         if let Some(label) = loading {
             ui.text_disabled(label);
         }
-        status(ui, error);
-        let _disabled = ui.begin_disabled(loading.is_some() || !m.connected);
-        let mut job = None;
-        let style = ui.clone_style();
-        let width = ui.window_size()[0] - style.window_padding[0] * 2.;
-        let line = ui.text_line_height() + style.cell_padding[1] * 2.;
-        section(ui, "Account");
-        ui.columns(3, "##account", false);
-        ui.set_column_width(0, width * 0.42);
-        ui.set_column_width(1, width * 0.20);
-        if ui.button("Refresh ranked") {
-            job = Some(Job::Rank);
-        }
-        help(ui, "Reads ranked stats from the connected client.");
-        if !m.ranks.is_empty() {
-            ui.text_wrapped(m.ranks.join("\n"));
-        }
-        ui.next_column();
-        if ui.button("Restrictions") {
-            job = Some(Job::Restrictions);
-        }
-        help(ui, "Reads chat restrictions, ban status and reform cards.");
-        if !m.restrictions.is_empty() {
-            ui.text_wrapped(m.restrictions.join("\n"));
-        }
-        ui.next_column();
-        if ui.button("Load mastery") {
-            job = Some(Job::Mastery);
-        }
-        help(ui, "Reads mastery level, points and tokens per champion.");
-        if !m.mastery.is_empty() {
-            let flags = (SCROLL_TABLE - T::SCROLL_X) | T::NO_HOST_EXTEND_X;
-            if let Some(_table) =
-                ui.begin_table_with_sizing("##mastery", 4, flags, [0., line * 6.], 0.)
-            {
-                ui.table_setup_scroll_freeze(0, 1);
-                for header in ["Champion", "Level", "Points", "Tokens"] {
-                    ui.table_setup_column(header);
-                }
-                ui.table_headers_row();
-                for (name, level, points, tokens) in &m.mastery {
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    ui.text(name);
-                    cells(
-                        ui,
-                        &[level.to_string(), points.to_string(), tokens.to_string()],
-                    );
-                }
-            }
-        }
-        ui.columns(1, "##account_end", false);
-        section(ui, "Match history");
-        let history = self.history.snapshot(m);
-        {
-            let _waiting =
-                ui.begin_disabled(history.history == stats::presentation::Status::NoContext);
-            if ui.button("Load last 20 matches") {
-                job = Some(Job::History);
-            }
-        }
-        help(
-            ui,
-            "Loads the latest 20 matches. Click a row to see the players and results.",
+        let _disabled = ui.begin_disabled(loading.is_some() || !model.connected);
+        ui.set_next_item_width(130.);
+        ui.combo_simple_string(
+            "##lookupType",
+            &mut self.lookup_type,
+            &["Riot ID", "PUUID", "Summoner ID"],
         );
-        if !history.matches.is_empty() || history.history == stats::presentation::Status::Empty {
-            ui.same_line();
-            let wins = history.matches.iter().filter(|m| m.won).count();
-            ui.text_disabled(format!(
-                "{} games, {wins}W {}L",
-                history.matches.len(),
-                history.matches.len() - wins
-            ));
+        ui.same_line();
+        ui.set_next_item_width((ui.content_region_avail()[0] - 160.).max(180.));
+        let entered = ui
+            .input_text("##lookup", &mut self.prefs.player_name)
+            .hint(["Name#TAG", "Player PUUID", "Summoner ID"][self.lookup_type])
+            .enter_returns_true(true)
+            .build();
+        if ui.is_item_deactivated_after_edit() {
+            self.saves.record(self.prefs.save());
         }
-        if !history.matches.is_empty() {
-            let width = ui.content_region_avail()[0];
-            let table_height = ui.text_line_height_with_spacing() * 9.;
-            let summary = stats::summary(history.matches);
-            let kda = |r: &stats::Summary| {
-                format!(
-                    "{:.1} / {:.1} / {:.1}",
-                    r.kills as f64 / r.games as f64,
-                    r.deaths as f64 / r.games as f64,
-                    r.assists as f64 / r.games as f64
-                )
-            };
-            let summary_headers = ["Champion", "G", "W/L", "WR", "KDA"];
-            let history_headers = ["#", "Champion", "Res", "KDA", "Queue", "Time", "Date"];
-            let mut summary_widths = summary_headers.map(|header| ui.calc_text_size(header)[0]);
-            let mut history_widths = history_headers.map(|header| ui.calc_text_size(header)[0]);
-            history_widths[0] = 26.;
-            for row in &summary {
-                for (column, value) in summary_widths.iter_mut().zip([
-                    row.champion.clone(),
-                    row.games.to_string(),
-                    format!("{}/{}", row.wins, row.games - row.wins),
-                    format!("{}%", row.wins * 100 / row.games),
-                    kda(row),
-                ]) {
-                    *column = column.max(ui.calc_text_size(value)[0]);
+        ui.same_line();
+        if ui.button("Search") || entered {
+            action = Some(match self.lookup_type {
+                0 => Job::Inspect(Some(self.prefs.player_name.clone())),
+                mode => Job::InspectById(mode == 1, self.prefs.player_name.clone()),
+            });
+        }
+        ui.same_line();
+        if ui.button("Me") {
+            action = Some(Job::Inspect(None));
+        }
+        if let Some((player, _)) = &model.inspected {
+            section(ui, "Player");
+            ui.text(&player.name);
+            ui.text_disabled(format!("Summoner ID: {}", model.inspected_id));
+        }
+        {
+            let _disabled = ui.begin_disabled(model.inspected.is_none());
+            for (label, op) in [
+                ("Invite to lobby", stats::Social::Lobby),
+                ("Invite to friends", stats::Social::Friend),
+                ("Add to block list", stats::Social::Block),
+            ] {
+                if ui.button(label) {
+                    action = Some(Job::Social(op));
                 }
+                ui.same_line();
             }
-            for row in history.matches {
-                let score = format!("{}/{}/{}", row.kills, row.deaths, row.assists);
-                for (column, value) in history_widths[1..].iter_mut().zip([
-                    row.champion.as_str(),
-                    if row.won { "Win" } else { "Loss" },
-                    &score,
-                    &row.queue,
-                    &row.time,
-                    &row.date,
-                ]) {
-                    *column = column.max(ui.calc_text_size(value)[0]);
-                }
+            if ui.button("Rank") {
+                action = Some(Job::InspectRank);
             }
-            let natural = |columns: &[f32]| {
-                columns.iter().sum::<f32>()
-                    + columns.len() as f32 * style.cell_padding[0] * 2.
-                    + style.scrollbar_size
-                    + 4.
-            };
-            let summary_width = natural(&summary_widths).min(width * 0.44);
-            let history_width =
-                natural(&history_widths).min(width - summary_width - style.item_spacing[0]);
-            if let Some(_table) = ui.begin_table_with_sizing(
-                "##history",
-                history_headers.len(),
-                SCROLL_TABLE,
-                [history_width, table_height],
-                0.,
-            ) {
-                ui.table_setup_column_with(imgui::TableColumnSetup {
-                    flags: imgui::TableColumnFlags::WIDTH_FIXED,
-                    init_width_or_weight: history_widths[0],
-                    ..imgui::TableColumnSetup::new(history_headers[0])
-                });
-                for header in &history_headers[1..] {
-                    ui.table_setup_column(header);
-                }
-                ui.table_setup_scroll_freeze(0, 1);
-                ui.table_headers_row();
-                for (i, row) in history.matches.iter().enumerate() {
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    let _id = ui.push_id(row.id.to_string());
-                    let number_position = ui.cursor_pos();
-                    let selected = history.selected == Some(row.id) && history.game.is_some();
-                    if ui
-                        .selectable_config("##matchRow")
-                        .selected(selected)
-                        .flags(
-                            imgui::SelectableFlags::SPAN_ALL_COLUMNS
-                                | imgui::SelectableFlags::ALLOW_ITEM_OVERLAP,
-                        )
-                        .build()
-                    {
-                        job = Some(Job::Detail(row.id));
-                    }
-                    ui.set_cursor_pos(number_position);
-                    ui.text((i + 1).to_string());
-                    ui.table_next_column();
-                    ui.text(&row.champion);
-                    ui.table_next_column();
-                    result(ui, row.won);
-                    cells(
-                        ui,
-                        &[
-                            format!("{}/{}/{}", row.kills, row.deaths, row.assists),
-                            row.queue.clone(),
-                            row.time.clone(),
-                            row.date.clone(),
-                        ],
-                    );
-                }
-            }
-            ui.same_line();
-            table(
+            help(
                 ui,
-                "##summary",
-                &summary_headers,
-                [summary_width, table_height],
-                || {
-                    for r in &summary {
-                        ui.table_next_row();
-                        cells(
-                            ui,
-                            &[
-                                r.champion.clone(),
-                                r.games.to_string(),
-                                format!("{}/{}", r.wins, r.games - r.wins),
-                            ],
-                        );
-                        ui.table_next_column();
-                        let rate = r.wins * 100 / r.games;
-                        let color = if rate >= 50 {
-                            palette::WIN
-                        } else {
-                            palette::LOSS
-                        };
-                        ui.text_colored(color, format!("{rate}%"));
-                        ui.table_next_column();
-                        ui.text(kda(r));
-                    }
+                "Real ranked stats of the looked-up player, read from /lol-ranked/v1/ranked-stats/{puuid}",
+            );
+        }
+        if let Some((_, ranks)) = &model.inspected
+            && !ranks.is_empty()
+        {
+            ui.text_wrapped(ranks.join("\n"));
+        }
+        if loading.is_none() {
+            status(
+                ui,
+                if error.is_empty() {
+                    model.inspected_notice
+                } else {
+                    error
                 },
             );
         }
-        if let Some((index, game, rows)) = history.game {
-            section(
-                ui,
-                &format!("Match #{index} - {} on {}", game.queue, game.champion),
-            );
-            let friends = rows.iter().filter(|row| row.person.friend).count();
-            ui.text_disabled(format!(
-                "{} players, {friends} on your friend list",
-                rows.len()
-            ));
-            ui.text_disabled("Click a name to copy it, right-click to copy the puuid - both paste straight into the Info tab.");
-            let totals = |team| {
-                rows.iter()
-                    .filter(|p| p.team == team)
-                    .fold((0, 0), |(kills, gold), p| (kills + p.kills, gold + p.gold))
-            };
-            let (blue_kills, blue_gold) = totals(100);
-            let (red_kills, red_gold) = totals(200);
-            ui.text_colored(
-                palette::BLUE_TEAM,
-                format!("Blue {blue_kills} kills, {} gold", short_number(blue_gold)),
-            );
-            ui.same_line();
-            ui.text_disabled("vs");
-            ui.same_line();
-            ui.text_colored(
-                palette::RED_TEAM,
-                format!("Red {red_kills} kills, {} gold", short_number(red_gold)),
-            );
-            let headers = [
-                "Team", "Player", "Lane", "Champion", "KDA", "KP", "DMG", "CS", "Gold", "VS", "Lv",
-                "Rank", "Res",
-            ];
-            let header_help = [
-                None,
-                None,
-                None,
-                None,
-                Some("Kills / Deaths / Assists"),
-                Some("Kill participation - share of the team's kills this player was in on"),
-                Some("Damage dealt to champions"),
-                Some("Creep score - minions and jungle camps"),
-                Some("Gold earned"),
-                Some("Vision score"),
-                Some("Champion level at the end of the game"),
-                None,
-                Some("Result"),
-            ];
-            let scrollbar = if self.detail_scrollbar {
-                style.scrollbar_size
-            } else {
-                0.
-            };
-            let height = (rows.len() + 1) as f32 * line + scrollbar + 2.;
-            let flags = SCROLL_TABLE | T::SORTABLE | T::SORT_TRISTATE;
-            if let Some(_table) =
-                ui.begin_table_with_sizing("##detail", headers.len(), flags, [0., height], 0.)
-            {
-                ui.table_setup_scroll_freeze(2, 1);
-                for header in headers {
-                    ui.table_setup_column(header);
-                }
-                ui.table_next_row_with_flags(imgui::TableRowFlags::HEADERS);
-                for (column, (header, explanation)) in
-                    headers.into_iter().zip(header_help).enumerate()
-                {
-                    if ui.table_set_column_index(column) {
-                        ui.table_header(header);
-                        if let Some(explanation) = explanation
-                            && ui.is_item_hovered()
-                        {
-                            ui.tooltip_text(explanation);
-                        }
-                    }
-                }
-                self.detail_scrollbar = ui.scroll_max_x() > 0.;
-                let mut order: Vec<_> = rows.iter().enumerate().collect();
-                let participation = |p: &stats::Participant| {
-                    let kills = match p.team {
-                        100 => blue_kills,
-                        200 => red_kills,
-                        _ => 0,
-                    };
-                    (100 * (p.kills + p.assists))
-                        .checked_div(kills)
-                        .unwrap_or(0)
-                };
-                if let Some(mut specs) = ui.table_sort_specs_mut() {
-                    if let Some(spec) = specs.specs().iter().next() {
-                        order.sort_by(|(_, a), (_, b)| {
-                            let comparison = match spec.column_idx() {
-                                0 => a.team.cmp(&b.team),
-                                1 => a
-                                    .person
-                                    .name
-                                    .to_lowercase()
-                                    .cmp(&b.person.name.to_lowercase()),
-                                2 => a.lane.cmp(b.lane),
-                                3 => a.champion.cmp(&b.champion),
-                                4 => a.kills.cmp(&b.kills),
-                                5 => participation(a).cmp(&participation(b)),
-                                6 => a.damage.cmp(&b.damage),
-                                7 => a.cs.cmp(&b.cs),
-                                8 => a.gold.cmp(&b.gold),
-                                9 => a.vision.cmp(&b.vision),
-                                10 => a.level.cmp(&b.level),
-                                11 => a.match_rank(game).cmp(b.match_rank(game)),
-                                12 => a.won.cmp(&b.won),
-                                _ => std::cmp::Ordering::Equal,
-                            };
-                            if spec.sort_direction() == Some(imgui::TableSortDirection::Descending)
-                            {
-                                comparison.reverse()
-                            } else {
-                                comparison
-                            }
-                        });
-                    }
-                    specs.set_sorted();
-                }
-                for (index, p) in order {
-                    let _row = ui.push_id_usize(index);
-                    let (team, color) = match p.team {
-                        100 => ("Blue", palette::BLUE_TEAM),
-                        200 => ("Red", palette::RED_TEAM),
-                        _ => ("-", palette::BLUE_TEAM),
-                    };
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    if p.team == 100 || p.team == 200 {
-                        ui.text_colored(color, team);
-                    } else {
-                        ui.text_disabled(team);
-                    }
-                    ui.table_next_column();
-                    {
-                        let color = if p.person.friend {
-                            palette::FRIEND
-                        } else {
-                            color
-                        };
-                        let _color = ui.push_style_color(StyleColor::Text, color);
-                        if ui.selectable(&p.person.name) {
-                            ui.set_clipboard_text(&p.person.name);
-                        }
-                        if ui.is_item_clicked_with_button(imgui::MouseButton::Right)
-                            && !p.person.puuid.is_empty()
-                        {
-                            ui.set_clipboard_text(&p.person.puuid);
-                        }
-                    }
-                    if ui.is_item_hovered() {
-                        let id = if p.person.puuid.is_empty() {
-                            "(no puuid)"
-                        } else {
-                            &p.person.puuid
-                        };
-                        ui.tooltip_text(format!(
-                            "{}\n{id}\n\nleft click: copy name\nright click: copy puuid",
-                            p.person.name,
-                        ));
-                    }
-                    ui.table_next_column();
-                    ui.text_disabled(if p.lane.is_empty() { "-" } else { p.lane });
-                    ui.table_next_column();
-                    ui.text(&p.champion);
-                    ui.table_next_column();
-                    ui.text(&p.kda);
-                    ui.table_next_column();
-                    ui.text(format!("{}%", participation(p)));
-                    ui.table_next_column();
-                    ui.text(short_number(p.damage));
-                    if ui.is_item_hovered() {
-                        ui.tooltip_text(p.damage.to_string());
-                    }
-                    ui.table_next_column();
-                    ui.text(p.cs.to_string());
-                    if ui.is_item_hovered()
-                        && let Some(rate) = game.cs_per_minute(p.cs)
-                    {
-                        ui.tooltip_text(format!("{rate:.1} per minute"));
-                    }
-                    ui.table_next_column();
-                    ui.text(short_number(p.gold));
-                    ui.table_next_column();
-                    ui.text_disabled(p.vision.to_string());
-                    ui.table_next_column();
-                    ui.text_disabled(p.level.to_string());
-                    ui.table_next_column();
-                    ui.text_disabled(p.match_rank(game));
-                    if ui.is_item_hovered() {
-                        let (solo, flex) = p.rank_labels();
-                        ui.tooltip_text(format!("Solo/Duo: {solo}\nFlex: {flex}"));
-                    }
-                    ui.table_next_column();
-                    result(ui, p.won);
-                }
-            }
-        } else {
-            self.detail_scrollbar = false;
+        if ui.button("Copy to clipboard") {
+            ui.set_clipboard_text(model.inspected_json.as_ref());
         }
-        section(ui, "Players from those games");
-        if ui.button("Load players") {
-            job = Some(Job::People);
+        if !model.inspected_json.is_empty() {
+            let mut json = model.inspected_json.to_string();
+            ui.input_text_multiline("##infoResult", &mut json, [-1., 350.])
+                .read_only(true)
+                .build();
         }
-        ui.same_line();
-        ui.set_next_item_width(160.);
-        ui.input_text("##playerFilter", &mut self.filter)
-            .hint("search a nick")
-            .build();
-        help(
-            ui,
-            "Click a player to see which of your last 20 matches you played together.",
-        );
-        if !m.people.is_empty() {
-            ui.same_line();
-            let friends = m.people.iter().filter(|p| p.friend).count();
-            ui.text_disabled(format!(
-                "{} players, {friends} on your friend list",
-                m.people.len()
-            ));
-            let height = line * 13. + 2.;
-            let left = (ui.content_region_avail()[0] * 0.27).clamp(180., 240.);
-            let filter = self.filter.to_lowercase();
-            table(ui, "##players", &["Player"], [left, height], || {
-                let mut found = false;
-                for (i, p) in m
-                    .people
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.name.to_lowercase().contains(&filter))
-                {
-                    found = true;
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    let _color = p
-                        .friend
-                        .then(|| ui.push_style_color(StyleColor::Text, palette::FRIEND));
-                    let selected =
-                        !self.cleared && m.shared.as_ref().is_some_and(|v| v.0 == p.name);
-                    if ui
-                        .selectable_config(format!("{}##player{i}", p.name))
-                        .selected(selected)
-                        .build()
-                    {
-                        self.cleared = false;
-                        job = Some(Job::Shared(p.clone()));
-                    }
-                }
-                if !found {
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    ui.text_disabled(format!("No player matches \"{}\"", self.filter));
-                }
-            });
-            ui.same_line();
-            ui.child_window("##sharedPane")
-                .size([0., height])
-                .build(|| {
-                    if let Some((name, rows, failed)) = m.shared.as_ref().filter(|_| !self.cleared)
-                    {
-                        ui.text_wrapped(format!("Matches with {name}"));
-                        let wins = rows.iter().filter(|(_, m, _)| m.won).count();
-                        let total = history.matches.len();
-                        let summary = if total == 0 {
-                            "Load the match history first".to_owned()
-                        } else if rows.is_empty() && *failed == 0 {
-                            format!("Not in any of your last {total} matches")
-                        } else if rows.is_empty() {
-                            format!(
-                                "Not found in the last {total} matches ({failed} could not be read)"
-                            )
-                        } else {
-                            let mut summary = format!(
-                                "{} of your last {total} matches - {wins}W {}L",
-                                rows.len(),
-                                rows.len() - wins
-                            );
-                            if *failed > 0 {
-                                summary.push_str(&format!(" ({failed} games could not be read)"));
-                            }
-                            summary
-                        };
-                        ui.text_wrapped(summary);
-                        if !rows.is_empty() {
-                            let h = (line * (rows.len() as f32 + 1.) + 2.).min(
-                                (ui.content_region_avail()[1] - ui.frame_height_with_spacing())
-                                    .max(line * 3.),
-                            );
-                            table(
-                                ui,
-                                "##shared",
-                                &[
-                                    "#",
-                                    "Your champion",
-                                    "Their champion",
-                                    "Side",
-                                    "Result",
-                                    "Date",
-                                ],
-                                [0., h],
-                                || {
-                                    for (i, m, p) in rows {
-                                        ui.table_next_row();
-                                        cells(
-                                            ui,
-                                            &[
-                                                i.to_string(),
-                                                m.champion.clone(),
-                                                p.champion.clone(),
-                                            ],
-                                        );
-                                        ui.table_next_column();
-                                        ui.text_disabled(if p.won == m.won {
-                                            "with you"
-                                        } else {
-                                            "against"
-                                        });
-                                        ui.table_next_column();
-                                        result(ui, m.won);
-                                        ui.table_next_column();
-                                        ui.text(&m.date);
-                                    }
-                                },
-                            );
-                        }
-                        if ui.small_button("Clear") {
-                            self.cleared = true;
-                        }
-                    } else {
-                        ui.text_disabled("Select a player to see shared matches.");
-                    }
-                });
-        }
-        job
+        action
     }
 }
 

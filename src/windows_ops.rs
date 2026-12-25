@@ -148,7 +148,7 @@ fn close_process(pid: u32, root: &Path, expected: &str) -> bool {
     matches && unsafe { TerminateProcess(process.0, 0) } != 0
 }
 
-fn close_clients(league: &Path) -> Result<usize> {
+fn close_clients(league: &Path, riot: Option<&Path>) -> Result<usize> {
     let processes = process_snapshot()?;
     if processes
         .iter()
@@ -156,15 +156,12 @@ fn close_clients(league: &Path) -> Result<usize> {
     {
         return Err("Close the running game before using this action".into());
     }
-    let riot = league
-        .parent()
-        .and_then(|parent| fs::canonicalize(parent.join("Riot Client")).ok());
     let mut closed = 0;
     for (pid, name) in processes {
         let root = if LEAGUE.contains(&name.as_str()) {
             Some(league)
         } else if RIOT.contains(&name.as_str()) {
-            riot.as_deref()
+            riot
         } else {
             None
         };
@@ -198,10 +195,82 @@ fn remove_target(root: &Path, relative: &str) -> Result<bool> {
     Ok(true)
 }
 
-pub fn cleanup(clean: bool) -> Result<String> {
+pub struct Maintenance {
+    pub clean: bool,
+    league: PathBuf,
+    riot: Option<PathBuf>,
+}
+
+// A redirected sibling is outside the folder the user reviewed.
+fn riot_sibling(league: &Path) -> Result<Option<PathBuf>> {
+    let path = league
+        .parent()
+        .ok_or("Expected an installation folder")?
+        .join("Riot Client");
+    match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(meta)
+            if meta.is_dir()
+                && meta.file_attributes() & 0x400 == 0
+                && fs::canonicalize(&path).as_ref().ok() == Some(&path) =>
+        {
+            Ok(Some(path))
+        }
+        _ => Err("Cannot verify the adjacent Riot Client folder.".into()),
+    }
+}
+
+impl Maintenance {
+    pub fn prepare(clean: bool, visible: &str) -> Result<Self> {
+        let league = install()?;
+        let visible = visible.trim();
+        if !visible.is_empty() && fs::canonicalize(visible).as_ref().ok() != Some(&league) {
+            return Err("Client maintenance blocked. The active installation differs from the folder shown.".into());
+        }
+        Ok(Self {
+            clean,
+            riot: riot_sibling(&league)?,
+            league,
+        })
+    }
+
+    pub fn target(&self) -> &Path {
+        &self.league
+    }
+
+    pub fn riot(&self) -> Option<&Path> {
+        self.riot.as_deref()
+    }
+
+    fn verify(&self, current: &Path, riot: Option<&Path>) -> Result<()> {
+        if current != self.league || riot != self.riot() {
+            return Err("Installation changed. Review the new target before continuing.".into());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn maintenance_rejects_a_changed_target_before_process_or_file_operations() {
+    let approved = Maintenance {
+        clean: true,
+        league: PathBuf::from("synthetic-A"),
+        riot: None,
+    };
+    assert!(approved.verify(Path::new("synthetic-A"), None).is_ok());
+    assert!(approved.verify(Path::new("synthetic-B"), None).is_err());
+    assert!(
+        approved
+            .verify(Path::new("synthetic-A"), Some(Path::new("changed")))
+            .is_err()
+    );
+}
+
+pub fn cleanup(approved: Maintenance) -> Result<String> {
     let league = install()?;
-    let closed = close_clients(&league)?;
-    if !clean {
+    approved.verify(&league, riot_sibling(&league)?.as_deref())?;
+    let closed = close_clients(&league, approved.riot())?;
+    if !approved.clean {
         return Ok(format!("Closed {closed} client processes"));
     }
     for _ in 0..20 {

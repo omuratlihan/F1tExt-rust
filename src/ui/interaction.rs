@@ -1,0 +1,336 @@
+//! Input goes directly into a private Dear ImGui context. There is no window,
+//! platform backend, clipboard, application event loop or job dispatcher.
+use super::{CloseAction, Job, Model, Tab, View, save_failure, theme};
+use crate::stats::worker::fixture::{History, seed_history};
+use imgui::{ConfigFlags, Context, FontConfig, FontSource, Key, MouseButton};
+
+fn with_context(test: impl FnOnce(&mut Context)) {
+    let _guard = crate::graphics::TEST_CONTEXT.lock().unwrap();
+    let mut context = Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [765., 500.];
+    context
+        .io_mut()
+        .config_flags
+        .insert(ConfigFlags::NAV_ENABLE_KEYBOARD);
+    theme(context.style_mut());
+    context.fonts().add_font(&[FontSource::DefaultFontData {
+        config: Some(FontConfig {
+            size_pixels: crate::font_cache::SIZE,
+            ..Default::default()
+        }),
+    }]);
+    context.fonts().build_rgba32_texture();
+    test(&mut context);
+}
+
+fn frame(context: &mut Context, view: &mut View, model: &Model) -> Option<Job> {
+    let job = view.draw(context.frame(), model, None, "", Some(Tab::Stats), None);
+    context.render();
+    job
+}
+
+#[test]
+fn a_full_foreground_queue_is_visible_and_never_sets_a_loading_flag() {
+    let (requests, _inbox) = crate::stats::worker::channel(Default::default());
+    let model = crate::fixture();
+    let mut view = View::default();
+    let mut error = String::new();
+    let mut loading = None;
+    assert!(requests.try_load_report(model.generation, 42));
+    for job in [
+        Job::Rank,
+        Job::Mastery,
+        Job::Inspect(None),
+        Job::Control(super::Action::ImportSettings(
+            model.generation,
+            model.player.puuid.clone(),
+        )),
+    ] {
+        assert!(view.submit(&requests, &model, job, &mut loading, &mut error));
+        assert_eq!(error, "Request not queued");
+        assert!(loading.is_none());
+    }
+}
+
+#[test]
+fn folder_edits_survive_reconnection_and_close_commits_only_valid_input() {
+    let root = crate::test_dir::TestDir::new();
+    let file = root.join("LeagueClient.exe");
+    std::fs::write(&file, b"synthetic, never executed").unwrap();
+    let mut view = View::default();
+    view.prepare_preview();
+    view.install_edit = file.parent().unwrap().to_string_lossy().into();
+    view.reset_session();
+    view.apply_install_on_close();
+    let valid = view.prefs.install.clone();
+    assert!(!valid.is_empty());
+    view.install_edit = "unfinished".into();
+    view.apply_install_on_close();
+    assert_eq!(view.prefs.install, valid);
+    assert!(view.install_status.contains("not saved"));
+}
+
+#[test]
+fn import_confirmation_expires_with_its_player_or_generation() {
+    for change_player in [true, false] {
+        with_context(|ctx| {
+            let mut view = View::default();
+            view.prepare_preview();
+            let mut model = crate::fixture();
+            let draw = |ctx: &mut Context, view: &mut View, m: &Model| {
+                // Only the backup controls are present. No settings-file,
+                // installation or maintenance control is reachable here.
+                let ui = ctx.frame();
+                let job = ui
+                    .window("Backup")
+                    .position([0., 0.], imgui::Condition::Always)
+                    .size([765., 500.], imgui::Condition::Always)
+                    .title_bar(false)
+                    .build(|| view.backup(ui, m, None))
+                    .flatten();
+                ctx.render();
+                assert!(job.is_none());
+            };
+            for _ in 0..5 {
+                draw(ctx, &mut view, &model);
+            }
+            ctx.io_mut().add_mouse_pos_event([162., 39.]);
+            for down in [false, true, false, false] {
+                ctx.io_mut().add_mouse_button_event(MouseButton::Left, down);
+                draw(ctx, &mut view, &model);
+            }
+            assert!(view.import_pending.is_some());
+            if change_player {
+                model.player.puuid = "other".into();
+            } else {
+                model.generation += 1;
+            }
+            draw(ctx, &mut view, &model);
+            assert!(view.import_pending.is_none());
+        });
+    }
+}
+
+fn click(context: &mut Context, view: &mut View, model: &Model, at: [f32; 2]) -> Vec<Job> {
+    context.io_mut().add_mouse_pos_event(at);
+    let mut jobs = Vec::new();
+    for pressed in [false, true, false, false] {
+        context
+            .io_mut()
+            .add_mouse_button_event(MouseButton::Left, pressed);
+        jobs.extend(frame(context, view, model));
+    }
+    jobs
+}
+
+#[test]
+fn history_load_selection_and_retry_each_submit_once_and_never_on_redraw() {
+    with_context(|ctx| {
+        let mut view = View::default();
+        let mut model = crate::fixture();
+        view.prepare_preview();
+        for _ in 0..5 {
+            assert!(frame(ctx, &mut view, &model).is_none());
+        }
+        assert!(matches!(
+            click(ctx, &mut view, &model, [40., 168.]).as_slice(),
+            [Job::History]
+        ));
+        assert!(matches!(
+            click(ctx, &mut view, &model, [45., 215.]).as_slice(),
+            [Job::Detail(1)]
+        ));
+        seed_history(History::DetailFailed, &mut model, &mut view.history).unwrap();
+        assert!(matches!(
+            click(ctx, &mut view, &model, [45., 390.]).as_slice(),
+            [Job::Detail(1)]
+        ));
+        model.player.puuid = "other".into();
+        assert!(click(ctx, &mut view, &model, [40., 168.]).is_empty());
+    });
+}
+
+// Keep scripts/lib/scenarios.ps1 aligned with the actual offline fixture layouts.
+// Mouse events stay in memory. Even the bot submission uses the fixture's server.
+#[test]
+fn compact_desktop_targets_match_bot_capture_and_patch_controls() {
+    let _guard = crate::graphics::TEST_CONTEXT.lock().unwrap();
+    let mut ctx = Context::create();
+    ctx.set_ini_filename(None);
+    ctx.io_mut().display_size = [765., 560.];
+    ctx.io_mut()
+        .config_flags
+        .insert(ConfigFlags::NAV_ENABLE_KEYBOARD);
+    theme(ctx.style_mut());
+    ctx.fonts()
+        .flags
+        .insert(imgui::FontAtlasFlags::NO_POWER_OF_TWO_HEIGHT);
+    crate::add_fonts(&mut ctx);
+    ctx.fonts().build_rgba32_texture();
+
+    fn interact(ctx: &mut Context, point: Option<[f32; 2]>, mut draw: impl FnMut(&imgui::Ui)) {
+        if let Some(pos) = point {
+            ctx.io_mut().add_mouse_pos_event(pos);
+        }
+        for down in [false, point.is_some(), false, false, false] {
+            ctx.io_mut().add_mouse_button_event(MouseButton::Left, down);
+            draw(ctx.frame());
+            ctx.render();
+        }
+    }
+
+    let mut fixture = crate::private_room::fixture::Fixture::default();
+    let mut selection = super::BotSelection::default();
+    let bot_click = |ctx: &mut Context,
+                     s: &mut super::BotSelection,
+                     f: &mut crate::private_room::fixture::Fixture,
+                     at| {
+        interact(ctx, at, |ui| f.draw(ui, s));
+    };
+    bot_click(&mut ctx, &mut selection, &mut fixture, None);
+    bot_click(&mut ctx, &mut selection, &mut fixture, Some([710., 74.]));
+    for (index, id) in [22, 122, 86, 99, 37, 22].into_iter().enumerate() {
+        bot_click(&mut ctx, &mut selection, &mut fixture, Some([620., 74.]));
+        bot_click(
+            &mut ctx,
+            &mut selection,
+            &mut fixture,
+            Some([630., 94. + 19. * (index % 5) as f32]),
+        );
+        assert_eq!(selection.id, id, "catalog row {index}");
+    }
+    bot_click(&mut ctx, &mut selection, &mut fixture, Some([620., 97.]));
+    bot_click(&mut ctx, &mut selection, &mut fixture, Some([630., 136.]));
+    assert_eq!(selection.level, Some("MEDIUM"));
+    bot_click(&mut ctx, &mut selection, &mut fixture, Some([598., 120.]));
+    assert_eq!(fixture.post_count(), 1);
+
+    let mut view = View::default();
+    view.prepare_preview();
+    ctx.io_mut().display_size = [785., 522.];
+    interact(&mut ctx, None, |ui| view.capture_fixture(ui));
+    interact(&mut ctx, Some([12., 55.]), |ui| view.capture_fixture(ui));
+    assert_eq!(view.capture.pending.take(), Some(true));
+    let denied = crate::capture::Outcome::Windows {
+        set: Err(5),
+        read: Err(87),
+    };
+    assert!(
+        !view
+            .capture
+            .change(&mut view.prefs.stream_proof, true, denied)
+    );
+    interact(&mut ctx, Some([12., 74.]), |ui| view.capture_fixture(ui));
+    assert_eq!(view.capture.pending.take(), Some(true));
+    interact(&mut ctx, Some([250., 74.]), |ui| view.capture_fixture(ui));
+    assert_eq!(view.capture.pending.take(), Some(false));
+
+    let mut model = crate::fixture();
+    crate::preview::draft(&mut model, &mut view);
+    view.select_counter(22, crate::counter::Role::Bottom);
+    view.patch = crate::patch::State::Failed {
+        error: "synthetic".into(),
+        attempt: 0,
+        retry_at: Some(std::time::Instant::now()),
+    };
+    for at in [None, Some([650., 57.])] {
+        interact(&mut ctx, at, |ui| {
+            assert!(
+                view.draw(ui, &model, None, "", None, Some("Synthetic"))
+                    .is_none()
+            );
+        });
+    }
+    assert!(matches!(view.patch, crate::patch::State::Waiting));
+}
+
+#[test]
+fn ctrl_shortcuts_follow_the_visible_tabs_and_ignore_shift() {
+    with_context(|ctx| {
+        let mut view = View::default();
+        let model = crate::fixture();
+        view.prepare_preview();
+        let draw = |ctx: &mut Context, view: &mut View| {
+            for _ in 0..5 {
+                assert!(frame(ctx, view, &model).is_none());
+            }
+        };
+        draw(ctx, &mut view);
+        assert!(!view.misc_visible && !view.game_visible);
+        ctx.io_mut().add_key_event(Key::ModCtrl, true);
+        ctx.io_mut().add_key_event(Key::Alpha5, true);
+        draw(ctx, &mut view);
+        assert!(view.misc_visible);
+        ctx.io_mut().add_key_event(Key::Alpha5, false);
+        ctx.io_mut().add_key_event(Key::ModShift, true);
+        ctx.io_mut().add_key_event(Key::Alpha4, true);
+        draw(ctx, &mut view);
+        assert!(view.misc_visible);
+        ctx.io_mut().add_key_event(Key::Alpha4, false);
+        ctx.io_mut().add_key_event(Key::ModShift, false);
+        draw(ctx, &mut view);
+        ctx.io_mut().add_key_event(Key::Alpha4, true);
+        draw(ctx, &mut view);
+        assert!(!view.misc_visible);
+    });
+}
+
+#[test]
+fn escape_cancels_failed_exit_without_retry_or_discard() {
+    with_context(|ctx| {
+        for i in 0..4 {
+            assert!(save_failure(ctx.frame(), "synthetic failure", i == 0).is_none());
+            ctx.render();
+        }
+        ctx.io_mut().add_key_event(Key::Escape, true);
+        assert!(matches!(
+            save_failure(ctx.frame(), "synthetic failure", false),
+            Some(CloseAction::Cancel)
+        ));
+        ctx.render();
+    });
+}
+
+#[test]
+fn opening_detail_without_sort_and_cycling_the_header_preserves_unsorted_mode() {
+    with_context(|ctx| {
+        let mut view = View::default();
+        let mut model = crate::fixture();
+        view.prepare_preview();
+        seed_history(History::Detail, &mut model, &mut view.history).unwrap();
+        for _ in 0..5 {
+            assert!(frame(ctx, &mut view, &model).is_none());
+        }
+        let draw = |ctx: &mut Context| {
+            let ui = ctx.frame();
+            let sort = ui
+                .window("Sort test")
+                .position([0., 0.], imgui::Condition::Always)
+                .size([400., 200.], imgui::Condition::Always)
+                .title_bar(false)
+                .build(|| {
+                    let flags = imgui::TableFlags::SORTABLE | imgui::TableFlags::SORT_TRISTATE;
+                    let table = ui.begin_table_with_flags("##cycle", 1, flags).unwrap();
+                    ui.table_setup_column("Name");
+                    ui.table_headers_row();
+                    super::statistics::detail_sort(&table)
+                })
+                .unwrap();
+            ctx.render();
+            sort
+        };
+        ctx.io_mut().add_mouse_pos_event([24., 10.]);
+        for _ in 0..4 {
+            assert_eq!(draw(ctx), None);
+        }
+        for expected in [Some((0, false)), Some((0, true)), None] {
+            ctx.io_mut().add_mouse_button_event(MouseButton::Left, true);
+            draw(ctx);
+            ctx.io_mut()
+                .add_mouse_button_event(MouseButton::Left, false);
+            draw(ctx);
+            assert_eq!(draw(ctx), expected);
+        }
+    });
+}

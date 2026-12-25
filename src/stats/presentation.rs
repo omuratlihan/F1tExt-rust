@@ -71,7 +71,7 @@ impl State {
         }
         let matches = model.matches.as_slice();
         let game = model.detail.as_ref().and_then(|(game, players)| {
-            if Some(game.id) != self.selected || players.is_empty() || self.detail == Status::Failed
+            if Some(game.id) != self.selected || players.is_empty() || self.detail != Status::Ready
             {
                 return None;
             }

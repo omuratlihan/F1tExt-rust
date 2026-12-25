@@ -64,9 +64,9 @@ pub enum Action {
     ReadMinimap,
     SetMinimap(f32),
     ExportSettings,
-    ImportSettings,
+    ImportSettings(u64, String),
     Misc(crate::misc::Action),
-    Cleanup(bool),
+    Cleanup(crate::windows_ops::Maintenance),
     LaunchLegacy,
 }
 
@@ -232,8 +232,8 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
             }
             return result.map(|_| ());
         }
-        Action::Cleanup(clean) => {
-            panel.notice = crate::windows_ops::cleanup(clean)?;
+        Action::Cleanup(approved) => {
+            panel.notice = crate::windows_ops::cleanup(approved)?;
             return Ok(());
         }
         Action::LaunchLegacy => {
@@ -457,7 +457,7 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
             panel.notice = "Exported game and input settings".into();
             return Ok(());
         }
-        Action::ImportSettings => {
+        Action::ImportSettings(..) => {
             let value = read_settings_backup(&backup_base()?)?;
             lcu.request(
                 generation,

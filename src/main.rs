@@ -222,13 +222,22 @@ fn probe() -> lcu::Result<()> {
 fn add_fonts(context: &mut imgui::Context) {
     let directory = font_cache::font_directory();
     let atlas = context.fonts();
-    atlas.add_font(&[imgui::FontSource::DefaultFontData {
-        config: Some(imgui::FontConfig {
-            oversample_h: 1,
-            oversample_v: 1,
-            ..Default::default()
-        }),
-    }]);
+    let primary = std::fs::read(directory.join(font_cache::PRIMARY_FONT)).ok();
+    let config = Some(imgui::FontConfig {
+        size_pixels: font_cache::SIZE,
+        oversample_h: 1,
+        oversample_v: 1,
+        ..Default::default()
+    });
+    let source = match primary.as_deref().filter(|data| !data.is_empty()) {
+        Some(data) => imgui::FontSource::TtfData {
+            data,
+            size_pixels: font_cache::SIZE,
+            config,
+        },
+        None => imgui::FontSource::DefaultFontData { config },
+    };
+    atlas.add_font(&[source]);
     use imgui::{internal::RawCast, sys};
     static RANGES: [u32; 3] = [1, 0x1ffff, 0];
     // The atlas owns the fallback font bytes. Load each file straight into it when possible.
@@ -254,7 +263,7 @@ fn add_fonts(context: &mut imgui::Context) {
                 sys::ImFontAtlas_AddFontFromFileTTF(
                     atlas.raw_mut(),
                     path.as_ptr(),
-                    13.,
+                    font_cache::SIZE,
                     &config,
                     RANGES.as_ptr(),
                 );
@@ -271,7 +280,7 @@ fn add_fonts(context: &mut imgui::Context) {
                         atlas.raw_mut(),
                         data,
                         size,
-                        13.,
+                        font_cache::SIZE,
                         &config,
                         RANGES.as_ptr(),
                     );
@@ -1042,38 +1051,14 @@ fn run_window(
                         &model,
                         loading,
                         &error,
-                        smoke,
+                        smoke.then_some(ui::Tab::Stats),
                         help,
                     );
                 }
-                if let Some(job) = submitted {
-                    let background = matches!(&job, Job::CounterPickable(..));
-                    let match_read = matches!(&job, Job::History | Job::Detail(_));
-                    let bot_job =
-                        matches!(&job, Job::AddBot(_) | Job::LoadBots | Job::CreateRoom(_));
-                    let label = job.label();
-                    if let Err(message) = requests.submit(&model, &mut view.history, job) {
-                        if bot_job {
-                            view.bot_selection.foreground = true;
-                            error = "Bot request not queued. Check the connection and retry.".into();
-                            window.request_redraw();
-                        } else if match_read {
-                            error = message.into();
-                            window.request_redraw();
-                        }
-                    } else {
-                        if !background {
-                            if match_read {
-                                error.clear();
-                            }
-                            view.bot_selection.foreground = bot_job;
-                            loading = Some(label);
-                        } else {
-                            view.counter_pickable_needed = false;
-                            view.counter_pickable_pending = true;
-                        }
-                        window.request_redraw();
-                    }
+                if let Some(job) = submitted
+                    && view.submit(&requests, &model, job, &mut loading, &mut error)
+                {
+                    window.request_redraw();
                 }
                 if patch_test
                     && fixture_failed
@@ -1151,7 +1136,7 @@ fn run_window(
                         .change(&mut view.prefs.stream_proof, enabled, outcome)
                         && live
                     {
-                        view.saves.error = view.prefs.save().err().unwrap_or_default();
+                        view.saves.record(view.prefs.save());
                     }
                     window.request_redraw();
                 }
@@ -1365,6 +1350,9 @@ fn run_window(
         }
         if let Some(action) = close_action {
             let was_pending = view.saves.pending();
+            if remember_preferences && !was_pending && matches!(action, CloseAction::Request) {
+                view.apply_install_on_close();
+            }
             view.saves.close(action, || {
                 if !remember_preferences {
                     return Ok(());
