@@ -11,7 +11,9 @@
   separately. The match number identifies the retry target without a full refresh.
 - **Game** follows the active phase. The lobby, champion select and postgame
   panels remain directly accessible. Builds and runes stay available in all
-  three. Reports require a deliberate selection and submission.
+  three. Reports require a deliberate selection and submission. A ready
+  check can also be accepted manually. Game shows the accepted state
+  separately from the result of the automatic request.
 - **Draft privacy** requires explicit visibility and a consistent roster
   before teammate lookup. Scout results clear when the draft changes or
   the current state becomes unavailable. Clients that omit the game ID

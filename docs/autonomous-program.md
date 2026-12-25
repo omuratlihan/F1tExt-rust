@@ -33,6 +33,7 @@ results apply only to that revision. The local EXE SHA-256 was
 | `0623fa8cfa2f67474ce95af737fcb2b7ae14cae2`, tree `3c2aa42111cf3ea8f9405249d50081f6c8eee72c` | Strengthen desktop checks, add Stats delivery and trace-bound process measurements, verify source inputs and Rust notices, order compiler path mappings by specificity. Development tooling passed 128 including the original 85. All 95 CI simulations and the workflow validator exited 0. Optional ShellCheck and pyflakes were unavailable. |
 | `bdcbd71fd5c5c4a275c74b5e0c45fb6250413f64`, tree `4da283fc9f1f409335f05f50de0cbdb889bc6e06` | Recorded the [feature review](release-review.md). Clean local Core exited 0 with 224 tests per profile. The diagnostics simulation initially rejected a local toolchain override. With that override absent, the full wrapper exited 0 including all 24 diagnostics. The initial source ZIP failed independent offline rebuilding and was rejected. |
 | `a14a6a21e5b394a294eed131ae3a217cbddaf259`, tree `fbd0d7cf96ce0a8781d6dbe6899a189e6c4df481` | Included resolution-only dependencies and verified reproducible links. Local Core passed 224 tests per profile. All 135 tooling controls, 95 CI simulations, the validator, 1 positive and 39 negative workflow cases and 24 diagnostic probes passed. Private source staging and an independent offline rebuild exited 0. |
+| `f112ff65d19ee3fb0e9d33f55782918b6614d5c9`, tree `de91d8dc05f40dd48c0b4d13ef68f66eb190d7c5` | Fixed import and minimap outcomes. Local Core passed 228 tests per profile. Tooling and workflow controls passed. All 81 synthetic renderer pairs matched. The private ZIP rehearsal and offline rebuild passed. Superseded after review of ready-check attribution. |
 
 The first source archive had all 126 compiler inputs. Cargo still needed
 `getrandom` and `jobserver` during resolution. The build exited 101 on the
@@ -62,7 +63,7 @@ review distinguishes reading Honor completion from submitting a vote. Use the
 [draft PR](https://github.com/omuratlihan/F1tExt-rust/pull/3) for the
 resulting head, executable and current qualification results.
 
-Both independent reviews closed their findings. Explicit visibility must
+Reviewers also checked the draft, lease and source fixes. Explicit visibility must
 precede cache use. A failed phase read must also clear stale names.
 Reservation checks now bracket process enumeration. Stats case, renderer,
 ordered results, timing intervals and process samples are checked together.
@@ -72,6 +73,15 @@ verified 30 native build records. A separate locked Cargo home and release
 link check passed. These are prerequisite checks. Use the PR evidence for
 the exact final commit, clean Core, local executable, packaging and hosted
 job. Keep the raw receipts and dependency homes private.
+
+Review found that manual acceptance could make a rejected or unsent
+automatic request appear successful. Two offline regression cases failed
+on the previous implementation. Game now shows the observed acceptance
+separately from the original request result. Repeating the observation
+produces no duplicate update or extra request. The ready-check delay,
+one-attempt guard, reconnect handling and decline behavior are unchanged.
+The updated debug suite passed 229 tests, including all 215 from the
+handoff. See the draft PR for verification on the resulting commit.
 
 The owner authorized native testing subject to independent isolation.
 No qualifying guest or independent host reservation was available at
