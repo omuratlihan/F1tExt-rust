@@ -116,8 +116,29 @@ static void ImGui_ImplDX11_SetupRenderState(ImDrawData* draw_data, ID3D11DeviceC
     ctx->RSSetState(bd->pRasterizerState);
 }
 
+// Match imgui-glow-renderer 0.13.0, which converts the bottom-left origin
+// and the extents to integers for glScissor. Truncating all four logical
+// edges independently shifts child and table clips at fractional DPI.
+static constexpr D3D11_RECT F1tFramebufferClip(float x1, float y1, float x2, float y2, float height,
+    unsigned int target_height)
+{
+    const LONG left = static_cast<LONG>(x1);
+    // GL computes the scissor origin with floats, but applies it to the
+    // integer-sized target. At 175%, 901 physical pixels can become 900.99994.
+    const LONG bottom = static_cast<LONG>(target_height) - static_cast<LONG>(height - y2);
+    return {left, bottom - static_cast<LONG>(y2 - y1), left + static_cast<LONG>(x2 - x1), bottom};
+}
+
+// Physical edges for a 125% child and a 150% top row. Integer-scale
+// rectangles must retain their original bounds.
+static_assert(F1tFramebufferClip(17.5f, 93.75f, 921.25f, 611.25f, 625.f, 625).right == 920);
+static_assert(F1tFramebufferClip(17.5f, 93.75f, 921.25f, 611.25f, 625.f, 625).bottom == 612);
+static_assert(F1tFramebufferClip(21.f, 112.5f, 1107.f, 733.5f, 750.f, 750).top == 113);
+static_assert(F1tFramebufferClip(14.f, 75.f, 737.f, 489.f, 500.f, 500).top == 75);
+static_assert(F1tFramebufferClip(0.f, 11.f, 150.f, 874.75f, 900.99994f, 901).bottom == 875);
+
 // Render function
-void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
+void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data, unsigned int target_height)
 {
     // Avoid rendering when minimized
     if (draw_data->DisplaySize.x <= 0.0f || draw_data->DisplaySize.y <= 0.0f)
@@ -277,7 +298,10 @@ void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
                     continue;
 
                 // Apply scissor/clipping rectangle
-                const D3D11_RECT r = { (LONG)clip_min.x, (LONG)clip_min.y, (LONG)clip_max.x, (LONG)clip_max.y };
+                const D3D11_RECT r = F1tFramebufferClip(clip_min.x, clip_min.y, clip_max.x, clip_max.y,
+                    draw_data->DisplaySize.y * clip_scale.y, target_height);
+                if (r.right <= r.left || r.bottom <= r.top)
+                    continue;
                 ctx->RSSetScissorRects(1, &r);
 
                 // Bind texture, Draw

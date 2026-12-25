@@ -1,7 +1,9 @@
 . "$PSScriptRoot/captures.ps1"
+. "$PSScriptRoot/lease.ps1"
 . "$PSScriptRoot/interaction.ps1"
 . "$PSScriptRoot/scenarios.ps1"
 . "$PSScriptRoot/surfaces.ps1"
+. "$PSScriptRoot/stats-scenarios.ps1"
 
 $DriverCases = [ordered]@{
     counter='counter'
@@ -22,6 +24,7 @@ $DriverCases = [ordered]@{
     'gl-perf'='mincontinuous zero'
     'dx-perf2'='mincontinuous zero'
     'gl-perf2'='mincontinuous zero'
+    'stats-delivery'='rank-dx rank-gl history-dx history-gl'
 }
 
 function Assert-DriverRecord($data,[string]$id,[string]$driver,$artifact) {
@@ -59,6 +62,7 @@ function Invoke-Driver([string]$driver) {
         cache { Test-Atlas }
         window-guard { Test-Guards window }
         preference-guard { Test-Guards preferences }
+        stats-delivery { Test-StatsDelivery }
         { $_ -in 'dx-perf','gl-perf','dx-perf2','gl-perf2' } { Test-InvalidSurfaces ($driver.StartsWith('gl')) }
         default { throw "No driver $driver" }
     }
@@ -88,17 +92,30 @@ function Invoke-Desktop($core,[bool]$reserved) {
     Add-Type -AssemblyName System.Drawing
     if (!('DesktopState' -as [type])) { Add-Type -Path "$PSScriptRoot/Window.cs" }
     Assert-Reserved $reserved
-    $mutex = [Threading.Mutex]::new($false,'Local\F1tExt.Local.Desktop')
-    $acquired=$false
+    $directory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'AI-Desktop-Test-Coordinator'
+    $snapshot = Read-DesktopReservation $directory
+    $reservationPath = $snapshot.path
+    $reservationSeal = $snapshot.seal
+    $reservation = $snapshot.record
+    $lease = Enter-DesktopLease $directory 'Global\AI-Desktop-Test-Coordinator' $reservation
     $context=[intptr]::Zero
     $lock=$null
+    $completed=$false
     try {
-        $acquired=$mutex.WaitOne(0)
-        if (!$acquired) { throw 'BLOCKED competing desktop verifier' }
+        $run.environment = $lease.owner.environment
+        $run.reservationSeal = $reservationSeal
+        $run.lease = $lease.owner
+        $initialWindow = [DesktopState]::GetForegroundWindow()
+        Assert-DesktopAvailable
+        Assert-DesktopForeground $initialWindow $reservation.foregroundPid
         $lock=[IO.File]::OpenRead($exe)
         $context=[FixtureWindow]::SetThreadDpiAwarenessContext(-4)
         if (!$context) { throw 'BLOCKED cannot establish physical screen coordinates' }
         $inputStamp=[DesktopState]::LastInput()
+        $checkTimer=[Diagnostics.Stopwatch]::StartNew()
+        if (![DesktopState]::Quiet($inputStamp,[Environment]::TickCount64)) {
+            throw 'BLOCKED recent or ambiguous desktop input'
+        }
         Start-Sleep -Milliseconds 1500
         foreach ($driver in $Drivers) {
             try { Invoke-Driver $driver }
@@ -116,17 +133,24 @@ function Invoke-Desktop($core,[bool]$reserved) {
         $null = Import-Core $core.id
         if ((Get-Sha "$Artifacts/$($core.id)/receipt.json") -cne $run.coreSeal) { throw 'Core record changed' }
         Assert-DesktopEvidence $run $core
+        Assert-DesktopStart
+        $completed=$true
     } finally {
-        if ($context -and ![FixtureWindow]::SetThreadDpiAwarenessContext($context)) { $run.cleanup.Add('DPI restore') }
-        if ($lock) { $lock.Dispose() }
-        if ($acquired) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
+        try {
+            if ($context -and ![FixtureWindow]::SetThreadDpiAwarenessContext($context)) { $run.cleanup.Add('DPI restore') }
+            if ($lock) { $lock.Dispose() }
+        } finally {
+            # Cancellation can enter finally without a child cleanup error.
+            Exit-DesktopLease $lease -Completed:($completed -and $run.cleanup.Count -eq 0)
+        }
     }
 }
 
 function Assert-DesktopEvidence($desktop,$core) {
     $base="$Artifacts/$($desktop.id)/evidence"
-    if (!$desktop.reserved -or $desktop.coreId -cne $core.id -or $desktop.sha256 -cne $core.artifact.sha256 -or
+    if (!$desktop.reserved -or !$desktop.reservationSeal -or $desktop.environment -cnotin 'GUEST NATIVE','SANDBOX','HOST NATIVE' -or
+        $desktop.lease.environment -cne $desktop.environment -or $desktop.lease.project -cne 'F1tExt' -or
+        $desktop.coreId -cne $core.id -or $desktop.sha256 -cne $core.artifact.sha256 -or
         $desktop.sourceDigest -cne $core.source.digest -or
         $desktop.coreSeal -cne (Get-Sha "$Artifacts/$($core.id)/receipt.json") -or
         ($desktop.gates.Keys -join ',') -cne ($Drivers -join ',')) { throw 'Mismatched desktop gates' }
@@ -140,14 +164,50 @@ function Assert-DesktopEvidence($desktop,$core) {
             $expected=if ($case.StartsWith('reject-')) { 1 } else { 0 }
             if ($step.logs -cne "$driver/$case" -or $step.name -cne $case -or $step.exit -ne $expected -or
                 $step.program -cne "$Artifacts/$($core.id)/candidate/f1t-rust.exe") { throw "Unexpected step $case" }
-            if ($case -in 'zero','mincontinuous') {
-                $row=Read-JsonFile "$base/$driver/$case/process.json"
-                Assert-InvalidSample $row.sample ([IO.File]::ReadAllText("$base/$driver/$case/stdout.log")) $row.elapsed ($case -eq 'mincontinuous')
+            $folder="$base/$driver/$case"
+            if ($driver -ceq 'stats-delivery') {
+                $history=$case.StartsWith('history-')
+                $plan=@(Get-StatsScenario $history)
+                $trace=[IO.File]::ReadAllLines("$folder/stdout.log")
+                Assert-StatsBackend $case $step.arguments $trace
+                Assert-StatsTrace $plan $trace
+                if (@(Get-ChildItem -LiteralPath $folder -File -Filter '*.png').Count -ne 1+2*$plan.Count) {
+                    throw "Incomplete Stats images $case"
+                }
+            }
+            if (!$expected -and $step.arguments[0] -ceq '--window-test') {
+                $startup=Read-JsonFile "$folder/startup.json"
+                $backend=if ($step.arguments[1] -clike 'opengl*') { 'OpenGL' } else { 'Direct3D 11' }
+                if ($startup.sha256 -cne $desktop.sha256 -or $startup.renderer -cne $backend -or $startup.dpi -ne 120) {
+                    throw 'Unexpected startup fixture'
+                }
+                $trace=[IO.File]::ReadAllLines("$folder/stdout.log")
+                Assert-PresentRecord $startup $trace $step.ms
+                if ($case -ceq 'transitions') {
+                    $restores=(Read-JsonFile "$folder/restores.json").restores
+                    if ($restores.Count -ne 4) { throw 'Incomplete restore series' }
+                    foreach ($n in 1..4) {
+                        Assert-PresentRecord $restores[$n-1] $trace $step.ms $n
+                    }
+                }
+            }
+            if ($case -cin 'zero','mincontinuous','draft') {
+                $numbers=if ($case -ceq 'draft') { 2,3 } else { 1 }
+                foreach ($number in $numbers) {
+                    $file=if ($number -eq 1) { 'process' } else { "process-$number" }
+                    $row=Read-JsonFile "$folder/$file.json"
+                    Assert-SurfaceRecord $row $driver $case $desktop.sha256 (Read-JsonFile "$folder/sample-$number.json")
+                    Assert-SurfaceTrace $row.sample $trace $number $step.ms
+                    if ($number -eq 1) {
+                        Assert-InvalidSample $row.sample ([IO.File]::ReadAllText("$folder/stdout.log")) $row.elapsed ($case -eq 'mincontinuous')
+                    }
+                }
             }
         }
     }
     $images=@(Get-ChildItem -LiteralPath $base -File -Recurse -Filter '*.png')
-    if ($i -ne $desktop.steps.Count -or $images.Count -ne $desktop.images -or $desktop.images -ne 143) { throw 'Incomplete desktop evidence' }
+    # Preserve the 143 original frames and require 2 x (9 rank + 25 history).
+    if ($i -ne $desktop.steps.Count -or $images.Count -ne $desktop.images -or $desktop.images -ne 211) { throw 'Incomplete desktop evidence' }
     foreach ($file in $images) {
         $bitmap=[Drawing.Bitmap]::new($file.FullName)
         try {

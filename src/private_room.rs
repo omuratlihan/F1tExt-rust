@@ -623,7 +623,7 @@ mod tests {
                 assert!(service.model.game.notice.is_empty());
             } else {
                 result.unwrap();
-                assert_eq!(service.model.game.notice, "Bot added");
+                assert_eq!(service.model.game.notice, "Add bot request acknowledged");
             }
             lcu.assert_mock_complete();
         }

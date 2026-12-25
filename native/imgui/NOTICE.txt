@@ -1,0 +1,61 @@
+Additional notices for the native sources in imgui-sys 0.12.0
+============================================================
+
+These credits supplement the Dear ImGui license in imgui-LICENSE.txt.
+The selected source directory is third-party/imgui-master-freetype.
+F1tExt uses the generated cimgui bindings and the embedded fallback font.
+
+ProggyClean.ttf
+Copyright (c) 2004, 2005 Tristan Grimmer
+https://github.com/bluescan/proggyfonts/blob/479694094055b30f09365c6b3cf2c78345719f06/LICENSE
+
+cimgui
+Copyright (c) 2015 Stephan Dilly
+https://github.com/cimgui/cimgui/blob/b3dab204e6dee34522553ca73a5941ff7eab8084/LICENSE
+
+stb components in imstb_rectpack.h, imstb_textedit.h and imstb_truetype.h
+Copyright (c) 2017 Sean Barrett
+The headers provide the MIT license as alternative A.
+The stb.h decompressor in imgui_draw.cpp is credited to Sean Barrett
+and marked public domain.
+
+The following MIT license applies to the three copyright notices above.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Character range data
+--------------------
+
+Dear ImGui's imgui_draw.cpp stores code point lists as offset tables.
+F1tExt retains those tables as supplied in the source above.
+
+GetGlyphRangesJapanese
+Information-technology Promotion Agency, Japan, character information
+database. Dear ImGui represents a selection of Joyo and Jinmeiyo kanji.
+Dear ImGui cites https://mojikiban.ipa.go.jp/mji/
+See the generator at https://github.com/vaiorabbit/everyday_use_kanji
+Creative Commons Attribution-ShareAlike 2.1 Japan
+https://creativecommons.org/licenses/by-sa/2.1/jp/
+
+GetGlyphRangesChineseSimplifiedCommon
+Dear ImGui credits Chinese Wiktionary contributors, Appendix on
+commonly used modern Chinese characters. The upstream code represents
+a selection of 2,500 code points.
+https://zh.wiktionary.org/wiki/%E9%99%84%E5%BD%95:%E7%8E%B0%E4%BB%A3%E6%B1%89%E8%AF%AD%E5%B8%B8%E7%94%A8%E5%AD%97%E8%A1%A8
+https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use

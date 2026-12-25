@@ -32,10 +32,28 @@ enum Phase {
 pub struct SaveState {
     phase: Phase,
     due: Option<Instant>,
+    saved: bool,
     pub error: String,
 }
 
 impl SaveState {
+    pub fn label(&self) -> Option<&'static str> {
+        if !self.error.is_empty() {
+            Some("Check preferences")
+        } else if self.due.is_some() {
+            Some("Save pending")
+        } else if self.saved {
+            Some("Preferences saved")
+        } else {
+            None
+        }
+    }
+
+    pub fn record(&mut self, result: Result<(), String>) {
+        self.saved = result.is_ok();
+        self.error = result.err().unwrap_or_default();
+    }
+
     pub fn pending(&self) -> bool {
         matches!(self.phase, Phase::AwaitingDecision)
     }
@@ -59,7 +77,7 @@ impl SaveState {
             return false;
         }
         self.due = None;
-        self.error = save().err().unwrap_or_default();
+        self.record(save());
         true
     }
 
@@ -439,8 +457,22 @@ impl Preferences {
         self.spawn(&install.join("LeagueClient.exe"), &install, &arg)
     }
 
+    // Keep an incomplete edit out of unrelated writes, including save on close.
+    pub fn set_install(&mut self, input: &str) -> Result<(), &'static str> {
+        let input = input.trim();
+        if !input.is_empty() && Self::league_folder(input).is_none() {
+            return Err("Path not saved. Select the folder containing LeagueClient.exe.");
+        }
+        self.install = input.into();
+        Ok(())
+    }
+
     pub fn install_path(&self) -> Option<PathBuf> {
-        let path = PathBuf::from(self.install.trim());
+        Self::league_folder(&self.install)
+    }
+
+    fn league_folder(input: &str) -> Option<PathBuf> {
+        let path = PathBuf::from(input.trim());
         (path.is_absolute() && path.join("LeagueClient.exe").is_file()).then_some(path)
     }
 }
@@ -560,6 +592,52 @@ mod tests {
         assert!(!capture.change(&mut prefs.stream_proof, true, Outcome::NoWindow));
         prefs.save_to(&path).unwrap();
         assert_eq!(read_config(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn save_indicator_follows_the_write_and_never_calls_a_pending_edit_saved() {
+        let mut saves = SaveState::default();
+        let now = Instant::now();
+        assert_eq!(saves.label(), None);
+        saves.record(Ok(()));
+        assert_eq!(saves.label(), Some("Preferences saved"));
+        saves.schedule(now);
+        assert!(!saves.autosave(now, || panic!("early save")));
+        assert_eq!(saves.label(), Some("Save pending"));
+        assert!(saves.autosave(now + Duration::from_millis(500), || Err("disk full".into())));
+        assert_eq!(saves.label(), Some("Check preferences"));
+        saves.record(Ok(()));
+        assert!(saves.error.is_empty());
+        assert_eq!(saves.label(), Some("Preferences saved"));
+    }
+
+    #[test]
+    fn invalid_folder_edits_do_not_replace_the_last_valid_value_on_close() {
+        let folder = ConfigFolder::new();
+        let config = folder.path();
+        let parent = config.parent().unwrap();
+        fs::write(
+            parent.join("LeagueClient.exe"),
+            b"synthetic file, never launched",
+        )
+        .unwrap();
+        let mut prefs = Preferences::default();
+        prefs.set_install(&parent.to_string_lossy()).unwrap();
+        assert_eq!(prefs.install_path().as_deref(), Some(parent));
+        assert!(prefs.set_install("incomplete edit").is_err());
+        let mut saves = SaveState::default();
+        saves.close(CloseAction::Request, || prefs.save_to(&config));
+        assert!(saves.exiting());
+        assert_eq!(
+            Preferences::load_from(&config)
+                .unwrap()
+                .install_path()
+                .as_deref(),
+            Some(parent)
+        );
+        prefs.set_install("   ").unwrap();
+        assert!(prefs.install.is_empty());
+        fs::remove_file(parent.join("LeagueClient.exe")).unwrap();
     }
 
     #[test]

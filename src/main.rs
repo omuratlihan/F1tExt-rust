@@ -19,6 +19,7 @@ mod palette;
 mod patch;
 mod postgame;
 mod preferences;
+mod preview;
 mod private_room;
 mod ready;
 mod reports;
@@ -218,68 +219,6 @@ fn probe() -> lcu::Result<()> {
     Ok(())
 }
 
-fn add_fonts(context: &mut imgui::Context) {
-    let directory = font_cache::font_directory();
-    let atlas = context.fonts();
-    atlas.add_font(&[imgui::FontSource::DefaultFontData {
-        config: Some(imgui::FontConfig {
-            oversample_h: 1,
-            oversample_v: 1,
-            ..Default::default()
-        }),
-    }]);
-    use imgui::{internal::RawCast, sys};
-    static RANGES: [u32; 3] = [1, 0x1ffff, 0];
-    // The atlas owns the fallback font bytes. Load each file straight into it when possible.
-    let config = unsafe {
-        let raw = sys::ImFontConfig_ImFontConfig();
-        let mut config = *raw;
-        sys::ImFontConfig_destroy(raw);
-        config.MergeMode = true;
-        config.OversampleH = 1;
-        config.OversampleV = 1;
-        config.FontBuilderFlags = 1 << 8; // ImGuiFreeTypeBuilderFlags_LoadColor
-        config
-    };
-    for name in font_cache::FALLBACK_FONTS {
-        let path = directory.join(name);
-        if !path.is_file() {
-            continue;
-        }
-        if let Some(path) = path.to_str().filter(|path| path.is_ascii())
-            && let Ok(path) = std::ffi::CString::new(path)
-        {
-            unsafe {
-                sys::ImFontAtlas_AddFontFromFileTTF(
-                    atlas.raw_mut(),
-                    path.as_ptr(),
-                    13.,
-                    &config,
-                    RANGES.as_ptr(),
-                );
-            }
-        } else if let Ok(bytes) = std::fs::read(path)
-            && let Ok(size) = i32::try_from(bytes.len())
-            && size > 0
-        {
-            unsafe {
-                let data = sys::igMemAlloc(bytes.len());
-                if !data.is_null() {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len());
-                    sys::ImFontAtlas_AddFontFromMemoryTTF(
-                        atlas.raw_mut(),
-                        data,
-                        size,
-                        13.,
-                        &config,
-                        RANGES.as_ptr(),
-                    );
-                }
-            }
-        }
-    }
-}
-
 fn fixture() -> Model {
     let matches: Vec<_> = (0..20)
         .map(|i| stats::Match {
@@ -317,6 +256,7 @@ fn fixture() -> Model {
         connected: true,
         player: stats::Person {
             name: "Example#TEST".into(),
+            puuid: "example".into(),
             ..Default::default()
         },
         matches,
@@ -381,26 +321,24 @@ enum WindowMode {
     Smoke,
     PreferencesTest,
     StatsTest,
+    HistoryTest,
     PatchTest,
     CounterTest,
     BotTest,
     CaptureTest(capture::Fixture),
-    AutomationTest(String),
 }
 
 fn run_window(
     mode: WindowMode,
     continuous: bool,
-    capture: Option<String>,
-    capture_game: bool,
-    capture_draft: bool,
     opengl: bool,
     font_cache: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let launched = Instant::now();
     let smoke = matches!(mode, WindowMode::Smoke);
     let offline = matches!(mode, WindowMode::PreferencesTest);
-    let stats_test = matches!(mode, WindowMode::StatsTest);
+    let history_test = matches!(mode, WindowMode::HistoryTest);
+    let stats_test = history_test || matches!(mode, WindowMode::StatsTest);
     let patch_test = matches!(mode, WindowMode::PatchTest);
     let mut counter_test =
         matches!(mode, WindowMode::CounterTest).then(counter::fixture::Fixture::default);
@@ -410,10 +348,9 @@ fn run_window(
         WindowMode::CaptureTest(case) => Some(case),
         _ => None,
     };
-    let remember_preferences =
-        capture.is_none() && matches!(mode, WindowMode::Normal | WindowMode::PreferencesTest);
+    let remember_preferences = matches!(mode, WindowMode::Normal | WindowMode::PreferencesTest);
     let live = remember_preferences && !offline;
-    let client_worker = live || (smoke && capture.is_none());
+    let client_worker = live || smoke;
     let (prefs, preferences_error) = if remember_preferences {
         match preferences::Preferences::try_load() {
             Ok(prefs) => (prefs, String::new()),
@@ -426,13 +363,13 @@ fn run_window(
     let proxy = loop_.create_proxy();
     let mut window_test =
         matches!(mode, WindowMode::WindowTest { .. }).then(window_fixture::Fixture::default);
-    let trace_input = (offline || window_test.is_some())
+    let trace_input = (offline || window_test.is_some() || stats_test)
         && std::env::var("F1T_FIXTURE_TRACE").as_deref() == Ok("1");
     let _offline_worker = matches!(mode, WindowMode::WindowTest { active: true })
         .then(|| window_fixture::Worker::start(proxy.clone()));
     // Earlier offline fixtures use fixed physical pixels for captures and clicks.
     let native_dpi = live || smoke || window_test.is_some();
-    let initial = if capture.is_some() || bot_test || window_test.is_some() {
+    let initial = if bot_test || window_test.is_some() {
         [765, 560]
     } else {
         prefs.window_size
@@ -518,125 +455,29 @@ fn run_window(
     let (worker, patch_rx, stats_release) = if client_worker {
         (Some(inbox.start(emit)), None, None)
     } else if stats_test {
-        let (worker, release) = worker::fixture::start(inbox, emit);
+        let (worker, release) = worker::fixture::start(inbox, history_test, emit);
         (Some(worker), None, Some(release))
     } else {
         (None, Some(inbox.into_patch_receiver()), None)
     };
 
-    let mut model = if capture.is_some() || patch_test || counter_test.is_some() {
+    let mut model = if patch_test || counter_test.is_some() {
         fixture()
     } else {
         Model::default()
     };
     let mut view = ui::View::default();
+    view.live = live;
     view.prefs = prefs;
     view.ready = view.prefs.game.clone();
     view.saves.error = preferences_error;
-    if capture.is_some() && !capture_draft {
-        view.display_patch = "Test data".into();
-    }
-    if capture_game {
-        model.game.honor_targets = vec![
-            ("premade-a".into(), "Premade One#TR1".into()),
-            ("premade-b".into(), "Premade Two#TR1".into()),
-        ];
-        model.game.friends = vec![game::Friend {
-            puuid: "premade-a".into(),
-            id: 1,
-            name: "Premade One#TR1".into(),
-            presence: "In lobby".into(),
-            note: String::new(),
-            in_lobby: true,
-        }];
-        model.draft.phase = "Lobby".into();
-        view.ready.honor = true;
-        view.honor_status = "Honored 1 of 1: SUPPORT - Nami - Preview#TEST [pick]".into();
-        view.postgame_status = "Returned to lobby".into();
-        view.ready
-            .preferred
-            .push(("premade-b".into(), "Premade Two#TR1".into()));
-    }
-    if capture_draft {
-        view.preview_report = std::env::args().any(|arg| arg == "--capture-report");
-        model.draft.phase = "ChampSelect".into();
-        model.draft.active = true;
-        model.draft.game = Some(42);
-        model.draft.own_position = "BOTTOM".into();
-        model.draft.enemies = vec![(22, "Ashe".into())];
-        model.draft.unavailable = vec![22];
-        model.draft.champions = vec![
-            (22, "Ashe".into()),
-            (51, "Caitlyn".into()),
-            (15, "Sivir".into()),
-            (18, "Tristana".into()),
-        ]
-        .into();
-        model.draft.owned = Some(model.draft.champions.clone());
-        model.draft.pickable = Some(vec![51, 15, 18].into());
-        model.draft.teammates = (0..5)
-            .map(|cell| champ_select::Teammate {
-                cell,
-                name: format!("Teammate {}#TEST", cell + 1),
-                champion: "Morgana".into(),
-                position: "UTILITY".into(),
-            })
-            .collect();
-        view.ready.auto_lobby = true;
-        view.ready.report_review = true;
-        model.reports = reports::Model {
-            game_id: 41,
-            candidates: vec![reports::Candidate {
-                puuid: "fixture-only".into(),
-                name: "Review fixture#TEST".into(),
-                champion: "Annie".into(),
-                lane: "mid".into(),
-                kda: "0/12/1".into(),
-                kda_ratio: 1. / 12.,
-                observations: vec!["Synthetic layout preview".into()],
-                ..Default::default()
-            }],
-            notice: "Synthetic layout preview".into(),
-        };
+    if patch_test || counter_test.is_some() {
+        preview::draft(&mut model, &mut view);
         if let Some(test) = &counter_test {
             test.select(&mut model, &mut view);
-        } else if patch_test {
+        } else {
             view.select_counter(22, counter::Role::Bottom);
-        } else {
-            let request = counter::Request::new(
-                model.generation,
-                Some(42),
-                22,
-                "Ashe",
-                counter::Role::Bottom,
-                "16.22",
-            )?;
-            let result = counter_fixture(&request);
-            view.patch = patch::State::Ready(request.patch.clone());
-            view.preview_counter(request, result);
         }
-    }
-    if let WindowMode::AutomationTest(case) = &mode {
-        if matches!(case.as_str(), "honor-lost" | "lobby-lost") {
-            // Rendering only. Dispatch is exercised separately by the scripted worker tests.
-            model.draft.phase = "EndOfGame".into();
-            model.game.honor_targets.clear();
-            view.ready.preferred.clear();
-            view.ready.auto_lobby = true;
-            view.ready.honor = case == "honor-lost";
-            let lost = automation::Outcome::Unknown("timeout");
-            if view.ready.honor {
-                view.honor_status = honor::stopped(lost);
-                view.postgame_status = "Auto lobby: waiting for honor".into();
-            } else {
-                view.honor_status.clear();
-                view.postgame_status = postgame::stopped(true, lost);
-            }
-            println!("Offline {case} rendering only. No client or dispatch.");
-        } else {
-            automation_fixture::capture(case, &mut model, &mut view)?;
-        }
-        view.display_patch = "Offline fixture".into();
     }
     let mut fixture_failed = false;
     let mut ready_settings = ready::Config::default();
@@ -739,7 +580,7 @@ fn run_window(
             Event::UserEvent(update) => {
                 let (mut next, status) = match update {
                     Update::Stats(event) => {
-                        if !event.accept(&model, &mut loading) {
+                        if !event.project(&model, &mut view.history, &mut loading) {
                             if stats_test {
                                 stale_stats += 1;
                                 println!("Stats ignored stale response");
@@ -754,7 +595,16 @@ fn run_window(
                                 }
                                 (next, status)
                             }
-                            StatsEvent::Completed(_, next, status) => (next, status),
+                            StatsEvent::Completed(_, next, status)
+                            | StatsEvent::MatchRead(_, next, status) => (next, status),
+                            StatsEvent::Stopped => {
+                                pending_report = None;
+                                model.draft.forget_team();
+                                view.stop_availability("Stats worker unavailable");
+                                error = "Stats worker unavailable. Check the client before repeating a pending action.".into();
+                                window.request_redraw();
+                                return;
+                            }
                             StatsEvent::Draft(_, mut draft) => {
                                 if draft.phase != "Lobby" {
                                     model.game.bots = Default::default();
@@ -945,10 +795,13 @@ fn run_window(
                         return;
                     }
                 };
+                next.guard_scout_result(&model);
                 let connection_changed = model.generation != next.generation
                     || model.connected != next.connected
                     || model.player.puuid != next.player.puuid;
-                if model.generation != next.generation {
+                if model.generation != next.generation
+                    || (!model.player.puuid.is_empty() && model.player.puuid != next.player.puuid)
+                {
                     pending_report = None;
                     view.reset_session();
                     loading = None;
@@ -981,7 +834,12 @@ fn run_window(
                 };
                 model = next;
                 error = status;
-                if smoke && model.connected && error.is_empty() {
+                if smoke
+                    && model.connected
+                    && !model.player.puuid.is_empty()
+                    && loading.is_none()
+                    && error.is_empty()
+                {
                     let job = smoke_jobs.pop_front().or_else(|| {
                         if model.shared.is_none() {
                             model.people.first().cloned().map(Job::Shared)
@@ -990,9 +848,16 @@ fn run_window(
                         }
                     });
                     if let Some(job) = job {
-                        loading = Some(job.label());
-                        let _ = requests.try_submit(model.generation, job);
-                    } else if smoke_idle_until.is_none() && loading.is_none() {
+                        let label = job.label();
+                        match requests.submit(&model, &mut view.history, job) {
+                            Ok(()) => loading = Some(label),
+                            Err(message) => {
+                                eprintln!("{message}");
+                                target.exit();
+                                return;
+                            }
+                        }
+                    } else if smoke_idle_until.is_none() {
                         println!(
                             "Window smoke: {} matches, {} players, shared search ready={}",
                             model.matches.len(),
@@ -1092,19 +957,7 @@ fn run_window(
                     if loading.is_some() && ui.is_key_pressed_no_repeat(imgui::Key::Enter) {
                         let _ = release.try_send(());
                     }
-                    submitted = ui
-                        .window("Offline Stats")
-                        .position([0., 0.], imgui::Condition::Always)
-                        .size(ui.io().display_size, imgui::Condition::Always)
-                        .build(|| {
-                            ui.text(format!(
-                                "{} | Refresh ranked, then press Enter",
-                                model.player.name
-                            ));
-                            view.stats_page(ui, &model, loading, &error)
-                        })
-                        .flatten()
-                        .filter(|job| matches!(job, Job::Rank) && model.ranks.is_empty());
+                    submitted = view.offline_stats_page(ui, &model, loading, &error, history_test);
                 } else {
                     let help = counter_status.as_deref().or(patch_test.then_some(
                         "The first patch request fails. Press Enter during the retry to deliver a fixture response."
@@ -1114,29 +967,14 @@ fn run_window(
                         &model,
                         loading,
                         &error,
-                        (capture.is_some() && !capture_game) || smoke,
+                        smoke.then_some(ui::Tab::Stats),
                         help,
                     );
                 }
-                if let Some(job) = submitted {
-                    let background = matches!(&job, Job::CounterPickable(..));
-                    let bot_job =
-                        matches!(&job, Job::AddBot(_) | Job::LoadBots | Job::CreateRoom(_));
-                    let label = job.label();
-                    if requests.try_submit(model.generation, job) {
-                        if !background {
-                            view.bot_selection.foreground = bot_job;
-                            loading = Some(label);
-                        } else {
-                            view.counter_pickable_needed = false;
-                            view.counter_pickable_pending = true;
-                        }
-                        window.request_redraw();
-                    } else if bot_job {
-                        view.bot_selection.foreground = true;
-                        error = "Bot request not queued. Check the connection and retry.".into();
-                        window.request_redraw();
-                    }
+                if let Some(job) = submitted
+                    && view.submit(&requests, &model, job, &mut loading, &mut error)
+                {
+                    window.request_redraw();
                 }
                 if patch_test
                     && fixture_failed
@@ -1214,7 +1052,7 @@ fn run_window(
                         .change(&mut view.prefs.stream_proof, enabled, outcome)
                         && live
                     {
-                        view.saves.error = view.prefs.save().err().unwrap_or_default();
+                        view.saves.record(view.prefs.save());
                     }
                     window.request_redraw();
                 }
@@ -1260,23 +1098,6 @@ fn run_window(
                     target.exit();
                     return;
                 }
-                if let Some(path) = &capture {
-                    if frame_count >= 4 {
-                        match renderer.save_frame(size, path) {
-                            Ok(()) => {
-                                passed.set(true);
-                                println!(
-                                    "Saved synthetic layout at {}x{}",
-                                    size.width, size.height
-                                );
-                            }
-                            Err(error) => eprintln!("Layout capture failed: {error}"),
-                        }
-                        target.exit();
-                    } else {
-                        window.request_redraw();
-                    }
-                }
                 if let Err(error) = renderer.present() {
                     eprintln!("{error}");
                     passed.set(false);
@@ -1284,7 +1105,21 @@ fn run_window(
                     return;
                 }
                 frame_count += 1;
-                if stats_test {
+                if history_test {
+                    let snapshot = view.history.snapshot(&model);
+                    let ids: Vec<_> = snapshot.matches.iter().map(|m| m.id).collect();
+                    let shown = snapshot.game.map(|(i, m, _)| (i, m.id));
+                    println!(
+                        "History frame generation={} loading={} error={error:?} history={:?} ids={ids:?} detail={:?} selected={:?} shown={shown:?} stale={stale_stats}",
+                        model.generation, loading.is_some(), snapshot.history, snapshot.detail, snapshot.selected
+                    );
+                    passed.set(
+                        stale_stats == 2 && model.generation == 3 && model.player.puuid == "Current"
+                        && loading.is_none() && error.is_empty() && ids == [7, 42]
+                        && shown == Some((2, 42))
+                        && snapshot.game.is_some_and(|(_, _, p)| p[0].person.name == "Current")
+                    );
+                } else if stats_test {
                     println!(
                         "Stats frame generation={} loading={} error={error:?} player={} ranks={:?}",
                         model.generation, loading.is_some(), model.player.name, model.ranks
@@ -1373,14 +1208,21 @@ fn run_window(
                     && loading.is_none()
                     && Instant::now() >= pending.due
                 {
-                    if requests.try_submit(
-                        pending.generation,
-                        Job::Reports(reports::Action::Load(pending.game_id)),
-                    ) {
-                        pending.in_flight = true;
-                        pending.attempts += 1;
+                    if pending.generation != model.generation {
+                        pending_report = None;
                     } else {
-                        pending.due = Instant::now() + Duration::from_millis(250);
+                        match requests.try_load_report(&model, pending.game_id) {
+                            Ok(true) => {
+                                pending.in_flight = true;
+                                pending.attempts += 1;
+                            }
+                            Ok(false) => pending.due = Instant::now() + Duration::from_millis(250),
+                            Err(message) => {
+                                pending_report = None;
+                                view.postgame_status = format!("Report review unavailable: {message}");
+                                window.request_redraw();
+                            }
+                        }
                     }
                 }
                 if view.saves.autosave(Instant::now(), || view.prefs.save()) {
@@ -1434,6 +1276,9 @@ fn run_window(
         }
         if let Some(action) = close_action {
             let was_pending = view.saves.pending();
+            if remember_preferences && !was_pending && matches!(action, CloseAction::Request) {
+                view.apply_install_on_close();
+            }
             view.saves.close(action, || {
                 if !remember_preferences {
                     return Ok(());
@@ -1486,9 +1331,9 @@ fn stats_test_backend(args: &[String]) -> Option<Result<bool, &'static str>> {
         return None;
     }
     Some(match args {
-        [arg] if arg == "--stats-test" => Ok(false),
-        [arg] if arg == "--stats-test-opengl" => Ok(true),
-        _ => Err("Run --stats-test or --stats-test-opengl alone"),
+        [arg] if arg == "--stats-test" || arg == "--stats-test-history" => Ok(false),
+        [arg] if arg == "--stats-test-opengl" || arg == "--stats-test-history-opengl" => Ok(true),
+        _ => Err("Run one Stats fixture switch alone"),
     })
 }
 
@@ -1503,13 +1348,67 @@ fn stats_fixture_rejects_malformed_or_combined_modes_before_live_dispatch() {
         stats_test_backend(&["--stats-test-opengl".into()]),
         Some(Ok(true))
     );
+    assert_eq!(
+        stats_test_backend(&["--stats-test-history".into()]),
+        Some(Ok(false))
+    );
+    assert_eq!(
+        stats_test_backend(&["--stats-test-history-opengl".into()]),
+        Some(Ok(true))
+    );
     for args in [
         vec!["--stats-test=bad".into()],
         vec!["--stats-test-openGl".into()],
         vec!["--probe".into(), "--stats-test".into()],
         vec!["--stats-test-opengl".into(), "--smoke".into()],
+        vec!["--probe".into(), "--stats-test-history".into()],
+        vec!["--stats-test-history-opengl=bad".into()],
     ] {
         assert!(matches!(stats_test_backend(&args), Some(Err(_))));
+    }
+}
+
+// Only these combinations may fall through the offline fixture dispatch.
+// A malformed fixture flag must never open a live window or run a probe.
+fn valid_client_arguments(args: &[String]) -> bool {
+    matches!(args, [arg] if matches!(arg.as_str(),
+        "--probe" | "--counter-probe" | "--process-probe" | "--private-room-smoke"))
+        || args.iter().all(|arg| {
+            matches!(
+                arg.as_str(),
+                "--opengl" | "--continuous" | "--no-font-cache" | "--smoke"
+            )
+        })
+}
+
+#[test]
+fn unexpected_fixture_arguments_cannot_fall_through_to_client_startup() {
+    let accepted = |args: &[&str]| {
+        valid_client_arguments(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    };
+    assert!(accepted(&[]));
+    assert!(accepted(&["--opengl", "--continuous", "--no-font-cache"]));
+    assert!(accepted(&["--smoke", "--opengl"]));
+    for flag in [
+        "--probe",
+        "--counter-probe",
+        "--process-probe",
+        "--private-room-smoke",
+    ] {
+        assert!(accepted(&[flag]));
+        assert!(!accepted(&[flag, "--typo"]));
+        assert!(!accepted(&["--window-test=idle", flag]));
+    }
+    for flag in [
+        "--window-test=idle",
+        "--BOT-test",
+        "--patch-test=1",
+        "--preferences-tes",
+        "--layot",
+        "",
+    ] {
+        assert!(!accepted(&[flag]));
+        assert!(!accepted(&["--smoke", flag, "--opengl"]));
     }
 }
 
@@ -1534,24 +1433,25 @@ fn main() {
             }
         }
     }
-    let result = if let Some(backend) = stats_test_backend(&args) {
+    let result = if preview::requested(&args) {
+        preview::render(&args)
+    } else if let Some(backend) = stats_test_backend(&args) {
         match backend {
-            Ok(gl) => run_window(WindowMode::StatsTest, false, None, false, false, gl, false),
+            Ok(gl) => {
+                let mode = if args[0].starts_with("--stats-test-history") {
+                    WindowMode::HistoryTest
+                } else {
+                    WindowMode::StatsTest
+                };
+                run_window(mode, false, gl, false)
+            }
             Err(message) => Err(message.into()),
         }
     } else if args.iter().any(|arg| arg == "--counter-test") {
         if args.len() != 1 {
             Err("Run --counter-test alone".into())
         } else {
-            run_window(
-                WindowMode::CounterTest,
-                false,
-                None,
-                false,
-                true,
-                false,
-                false,
-            )
+            run_window(WindowMode::CounterTest, false, false, false)
         }
     } else if args.iter().any(|arg| arg == "--window-test") {
         if let [flag, case] = args.as_slice()
@@ -1566,9 +1466,6 @@ fn main() {
                     active: matches!(case.as_str(), "active" | "opengl-active"),
                 },
                 matches!(case.as_str(), "continuous" | "opengl-continuous"),
-                None,
-                false,
-                false,
                 case.starts_with("opengl"),
                 false,
             )
@@ -1583,15 +1480,7 @@ fn main() {
             && flag == "--capture-state-test"
             && let Some(case) = capture::Fixture::parse(name)
         {
-            run_window(
-                WindowMode::CaptureTest(case),
-                false,
-                None,
-                false,
-                false,
-                false,
-                false,
-            )
+            run_window(WindowMode::CaptureTest(case), false, false, false)
         } else {
             Err("Use --capture-state-test off|rejected|unavailable|removal|mismatch".into())
         }
@@ -1599,35 +1488,13 @@ fn main() {
         if args.len() != 1 {
             Err("Run --bot-test alone".into())
         } else {
-            run_window(WindowMode::BotTest, false, None, false, false, false, false)
-        }
-    } else if args.iter().any(|arg| arg == "--capture-automation") {
-        if args.len() != 3 || args[0] != "--capture-automation" || !args[2].ends_with(".ppm") {
-            Err("Use --capture-automation CASE output.ppm".into())
-        } else {
-            run_window(
-                WindowMode::AutomationTest(args[1].clone()),
-                false,
-                Some(args[2].clone()),
-                true,
-                false,
-                false,
-                false,
-            )
+            run_window(WindowMode::BotTest, false, false, false)
         }
     } else if args.iter().any(|arg| arg == "--patch-test") {
         if args.len() != 1 {
             Err("Run --patch-test alone".into())
         } else {
-            run_window(
-                WindowMode::PatchTest,
-                false,
-                None,
-                false,
-                true,
-                false,
-                false,
-            )
+            run_window(WindowMode::PatchTest, false, false, false)
         }
     } else if args.iter().any(|arg| {
         matches!(
@@ -1656,13 +1523,12 @@ fn main() {
             run_window(
                 WindowMode::PreferencesTest,
                 false,
-                None,
-                false,
-                false,
                 args[0] == "--preferences-test-opengl",
                 false,
             )
         }
+    } else if !valid_client_arguments(&args) {
+        Err("Unknown or incompatible arguments. No client was started.".into())
     } else if args.iter().any(|arg| arg == "--private-room-smoke") {
         private_room::smoke().map_err(Into::into)
     } else if args.iter().any(|arg| arg == "--counter-probe") {
@@ -1694,25 +1560,6 @@ fn main() {
                 WindowMode::Normal
             },
             args.iter().any(|arg| arg == "--continuous"),
-            args.windows(2)
-                .find(|pair| {
-                    matches!(
-                        pair[0].as_str(),
-                        "--capture-layout"
-                            | "--capture-game"
-                            | "--capture-draft"
-                            | "--capture-report"
-                    )
-                })
-                .map(|pair| pair[1].clone()),
-            args.windows(2).any(|pair| {
-                matches!(
-                    pair[0].as_str(),
-                    "--capture-game" | "--capture-draft" | "--capture-report"
-                )
-            }),
-            args.windows(2)
-                .any(|pair| matches!(pair[0].as_str(), "--capture-draft" | "--capture-report")),
             args.iter().any(|arg| arg == "--opengl"),
             !args.iter().any(|arg| arg == "--no-font-cache"),
         )

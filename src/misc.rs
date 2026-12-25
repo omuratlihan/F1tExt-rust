@@ -23,10 +23,10 @@ pub const LOOT: [(&str, &str); 10] = [
 pub enum Action {
     FriendRequests(bool),
     LoadGroups,
-    RemoveGroup(u64),
+    RemoveGroup(u64, String),
     ClaimEvents,
     Disenchant(usize),
-    Refund,
+    Refund(String),
     RiotId(String, String),
 }
 
@@ -89,7 +89,7 @@ pub fn run(
             *groups = load_groups(lcu, generation)?;
             Ok(String::new())
         }
-        Action::FriendRequests(_) | Action::RemoveGroup(_) => {
+        Action::FriendRequests(_) | Action::RemoveGroup(..) => {
             let (path, filter, key, method, body, label) = match action {
                 Action::FriendRequests(true) => (
                     REQUESTS,
@@ -97,7 +97,7 @@ pub fn run(
                     "puuid",
                     Method::PUT,
                     Some(json!({"direction":"both"})),
-                    "Accepted requests",
+                    "Accept friend requests acknowledged",
                 ),
                 Action::FriendRequests(false) => (
                     REQUESTS,
@@ -105,16 +105,31 @@ pub fn run(
                     "puuid",
                     Method::DELETE,
                     None,
-                    "Deleted requests",
+                    "Delete friend requests acknowledged",
                 ),
-                Action::RemoveGroup(group) => (
-                    FRIENDS,
-                    Some(group),
-                    "pid",
-                    Method::DELETE,
-                    None,
-                    "Removed friends",
-                ),
+                Action::RemoveGroup(group, name) => {
+                    // A refresh or reused group ID must not redirect a
+                    // destructive action to a different folder.
+                    groups.clear();
+                    *groups = load_groups(lcu, generation)?;
+                    let mut matches = groups.iter().filter(|(id, _)| *id == group);
+                    if !matches.next().is_some_and(|(_, current)| *current == name)
+                        || matches.next().is_some()
+                    {
+                        return Err(
+                            "Friend folder changed. Select it again before removing friends."
+                                .into(),
+                        );
+                    }
+                    (
+                        FRIENDS,
+                        Some(group),
+                        "pid",
+                        Method::DELETE,
+                        None,
+                        "Friend removal requests acknowledged",
+                    )
+                }
                 _ => unreachable!(),
             };
             let payload = lcu.get(generation, path)?;
@@ -195,7 +210,7 @@ pub fn run(
                 claimed,
                 list.len() as u64,
                 last_error,
-                "Claimed reward tracks",
+                "Reward claim requests acknowledged",
             );
             if skipped > 0 {
                 use std::fmt::Write;
@@ -270,10 +285,10 @@ pub fn run(
                 succeeded,
                 total,
                 last_error,
-                &format!("Disenchanted {label}"),
+                &format!("Disenchant requests acknowledged for {label}"),
             ))
         }
-        Action::Refund => refund(lcu, generation, details),
+        Action::Refund(player) => refund(lcu, generation, &player, details),
         Action::RiotId(name, tag) => {
             let (name, tag) = (name.trim(), tag.trim());
             if name.is_empty() || tag.is_empty() || name.contains('#') || tag.contains('#') {
@@ -310,8 +325,41 @@ fn store_url(address: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-fn refund(lcu: &mut Lcu, generation: u64, details: &mut String) -> Result<String> {
-    let account = crate::builds::account(lcu, generation)?;
+#[derive(Debug, PartialEq, Eq)]
+struct PurchaseOwner {
+    account: u64,
+    summoner: u64,
+}
+
+fn numeric_id(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|id| *id > 0)
+}
+
+impl PurchaseOwner {
+    fn read(lcu: &mut Lcu, generation: u64, player: &str) -> Result<Self> {
+        let session = lcu.get(generation, "/lol-login/v1/session")?;
+        if player.trim().is_empty() || session["puuid"].as_str() != Some(player) {
+            return Err("Player changed or unavailable. Refund cancelled.".into());
+        }
+        Ok(Self {
+            account: numeric_id(&session["accountId"]).ok_or("Login account unavailable")?,
+            summoner: numeric_id(&session["summonerId"]).ok_or("Summoner unavailable")?,
+        })
+    }
+
+    fn verify(&self, current: &Self, history: &Value) -> Result<()> {
+        if self != current || numeric_id(&history["player"]["accountId"]) != Some(self.account) {
+            return Err("Purchase account changed or unavailable. Refund cancelled.".into());
+        }
+        Ok(())
+    }
+}
+
+fn refund(lcu: &mut Lcu, generation: u64, player: &str, details: &mut String) -> Result<String> {
+    let owner = PurchaseOwner::read(lcu, generation, player)?;
     let store = lcu.get(generation, "/lol-store/v1/getStoreUrl")?;
     let mut url = store_url(store.as_str().ok_or("Store URL unavailable")?)?;
     let token = lcu.get(generation, "/lol-rso-auth/v1/authorization/access-token")?;
@@ -338,27 +386,29 @@ fn refund(lcu: &mut Lcu, generation: u64, details: &mut String) -> Result<String
         .map_err(|_| "Invalid purchase history")?;
     let transaction = &history["transactions"][0];
     let transaction_id = id(&transaction["transactionId"]).ok_or("No purchase available")?;
-    let account_id = id(&history["player"]["accountId"])
-        .and_then(|id| id.parse::<u64>().ok())
-        .ok_or("Purchase account unavailable")?;
-    if crate::builds::account(lcu, generation)? != account {
-        return Err("Account changed; refund cancelled".into());
-    }
+    let inventory_type = transaction["inventoryType"]
+        .as_str()
+        .filter(|ty| !ty.is_empty())
+        .ok_or("Purchase type unavailable")?;
+    owner.verify(&PurchaseOwner::read(lcu, generation, player)?, &history)?;
     url.set_path(&format!("{base}/storefront/v3/refund"));
     let response = client
         .post(url)
         .bearer_auth(token)
         .json(&json!({
-            "accountId": account_id, "transactionId": transaction_id,
-            "inventoryType": transaction["inventoryType"].as_str().unwrap_or("CHAMPION"),
+            "accountId": owner.account, "transactionId": transaction_id,
+            "inventoryType": inventory_type,
             "language": "en_US"
         }))
         .send()
-        .map_err(|_| "Refund request failed")?;
+        .map_err(
+            |_| "Refund outcome unknown. Check purchase history before requesting another refund.",
+        )?;
     if !response.status().is_success() {
+        let outcome = crate::automation::Outcome::http(response.status().as_u16());
         return Err(format!(
-            "Store declined the refund (HTTP {})",
-            response.status().as_u16()
+            "Refund {}. Check purchase history.",
+            outcome.message()
         ));
     }
     if let Ok(response) = response.json::<Value>()
@@ -372,6 +422,83 @@ fn refund(lcu: &mut Lcu, generation: u64, details: &mut String) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refund_requires_matching_player_and_store_account_not_summoner_id() {
+        use crate::lcu::MockRequest;
+        let login = |session| MockRequest {
+            method: Method::GET,
+            endpoint: "/lol-login/v1/session",
+            body: None,
+            result: Ok(session),
+        };
+        let current = json!({"puuid":"fixture","accountId":"31","summonerId":48});
+        for (player, session) in [
+            ("", current.clone()),
+            ("other", current.clone()),
+            ("fixture", json!({"puuid":"fixture","summonerId":48})),
+            (
+                "fixture",
+                json!({"puuid":"fixture","accountId":"0","summonerId":48}),
+            ),
+        ] {
+            let mut lcu = Lcu::mocked([login(session)]);
+            assert!(refund(&mut lcu, 1, player, &mut String::new()).is_err());
+            lcu.assert_mock_complete();
+        }
+        let mut lcu = Lcu::mocked([login(current)]);
+        let owner = PurchaseOwner::read(&mut lcu, 1, "fixture").unwrap();
+        let history = json!({"player":{"accountId":31}});
+        assert!(owner.verify(&owner, &history).is_ok());
+        for mismatch in [json!(48), json!("different"), Value::Null, json!(0)] {
+            assert!(
+                owner
+                    .verify(&owner, &json!({"player":{"accountId":mismatch}}))
+                    .is_err()
+            );
+        }
+        for changed in [
+            PurchaseOwner {
+                account: 32,
+                summoner: 48,
+            },
+            PurchaseOwner {
+                account: 31,
+                summoner: 49,
+            },
+        ] {
+            assert!(owner.verify(&changed, &history).is_err());
+        }
+        lcu.assert_mock_complete();
+    }
+
+    #[test]
+    fn folder_removal_requires_the_confirmed_name_and_unique_id() {
+        use crate::lcu::MockRequest;
+        for list in [
+            json!([]),
+            json!([{"id":7,"name":"Changed"}]),
+            json!([{"id":7,"name":"Chosen"},{"id":7,"name":"Changed"}]),
+        ] {
+            let mut lcu = Lcu::mocked([MockRequest {
+                method: Method::GET,
+                endpoint: GROUPS,
+                body: None,
+                result: Ok(list),
+            }]);
+            let mut groups = vec![(7, "Chosen".into())];
+            let error = run(
+                &mut lcu,
+                1,
+                &mut groups,
+                &mut String::new(),
+                Action::RemoveGroup(7, "Chosen".into()),
+            )
+            .unwrap_err();
+            assert!(error.contains("folder changed"));
+            lcu.assert_mock_complete();
+        }
+    }
 
     #[test]
     fn event_claim_reports_unknown_ids_failed_tracks_and_open_missions() {

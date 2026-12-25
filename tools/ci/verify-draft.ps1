@@ -107,12 +107,12 @@ function Assert-CiHelper([string]$file,[string]$expected) {
         throw 'Unreviewed CI helper'
     }
 }
-Assert-CiHelper "$PSScriptRoot/hosted.ps1" '705AA6306E853D16447FDD898279B0A83047F9090C2AB18C5B2E96B427100BAE'
+Assert-CiHelper "$PSScriptRoot/hosted.ps1" '334B330B7C49E2A45A2D9B3020FFB13439274B88BC8D88A65648DA631C2DB427'
 Assert-CiHelper "$PSScriptRoot/bootstrap.ps1" '5D477E244B3F6CC3AD2E6B117B82FBEA2AA4882292FF05F4F08DE566508F4DBA'
 Assert-CiHelper "$PSScriptRoot/prepare.ps1" 'A9AFBCA863BADA104BABD84E26DE7F96623814A28B5F26A391994569D2278958'
 Assert-CiHelper "$PSScriptRoot/diagnostics.ps1" '25B71527F367E1BB53DC75691AE07D3FC452B7DF2F680EA469E44B5C76978532'
-Assert-CiHelper "$repo/scripts/lib/core.ps1" 'F491C62A6854F4F9B7873D108ADD12AFC2CCEE2D55041726F917113F7EA76759'
-Assert-CiHelper "$repo/scripts/lib/toolchain.ps1" '461020CBC397A83488E3EB8B10A6DFE1A2BC5BFA2CFB8AEB792FEC2415E963EE'
+Assert-CiHelper "$repo/scripts/lib/core.ps1" 'C92916438DA89AF308992CDE6D5120E48F030920CF71D43DB23AABC78E1DC5B7'
+Assert-CiHelper "$repo/scripts/lib/toolchain.ps1" '68B10E5957106436E2B2E6062987CBFBE51AF3A6E75253B97A45D066EE17F2E9'
 Assert-CiHelper "$repo/scripts/verify-local.ps1" '916DF83EA3DCBD6780C18059EDE66815EE7FDC1BB7E56B6FA31A66DFDD3F2FAA'
 
 # Parse referenced files without loading any application or build code.
@@ -120,9 +120,12 @@ $required = @{
     'lib/common' = 'New-OwnedDirectory','Get-Sha','Invoke-Attempt'
     'lib/toolchain' = 'Get-RustProfile','Get-NativeProfile','Get-WindowsProfile'
     'lib/core' = 'Invoke-Core'
+    'lib/offscreen' = 'Get-OffscreenPlan','Get-OffscreenArguments','Invoke-OffscreenMatrix'
+    'lib/notices' = 'Get-CompiledCrates','Read-CrateNotices','Get-ImGuiNotice','Get-ComponentFiles'
 }
-foreach ($file in 'test-verification','verify-local','lib/common','lib/toolchain','lib/core',
-         'lib/desktop','lib/bundle','lib/captures','lib/interaction','lib/scenarios','lib/surfaces') {
+foreach ($file in 'test-verification','verify-local','verify-offscreen','lib/offscreen','lib/common','lib/toolchain','lib/core',
+         'lib/desktop','lib/lease','lib/bundle','lib/captures','lib/interaction','lib/scenarios','lib/surfaces',
+         'lib/notices','test-distribution','package-local','verify-artifact') {
     $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile("$repo/scripts/$file.ps1", [ref]$null, [ref]$errors)
     if ($errors) { throw "Missing or invalid script $file" }

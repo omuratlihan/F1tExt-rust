@@ -9,6 +9,7 @@ use std::{
 const CHAT: &str = "/lol-chat/v1/me";
 const GAME: &str = "/lol-game-settings/v1/game-settings";
 const INPUT: &str = "/lol-game-settings/v1/input-settings";
+const SCALE_ACK: &str = "Minimap scale request acknowledged. Read the scale to verify it.";
 const CHALLENGES: &str = "/lol-challenges/v1/summary-player-data/local-player";
 
 pub const RANKS: [&str; 10] = [
@@ -64,9 +65,9 @@ pub enum Action {
     ReadMinimap,
     SetMinimap(f32),
     ExportSettings,
-    ImportSettings,
+    ImportSettings(u64, String),
     Misc(crate::misc::Action),
-    Cleanup(bool),
+    Cleanup(crate::windows_ops::Maintenance),
     LaunchLegacy,
 }
 
@@ -78,6 +79,16 @@ pub struct Panel {
     pub groups: Vec<(u64, String)>,
     pub misc_notice: String,
     pub misc_details: String,
+}
+
+impl Panel {
+    fn forget_minimap(&mut self) {
+        self.minimap = None;
+        if self.misc_notice == SCALE_ACK {
+            self.misc_notice.clear();
+            self.misc_details.clear();
+        }
+    }
 }
 
 pub struct SkinGroup {
@@ -181,22 +192,44 @@ fn validate_backup(payload: &Value) -> Result<()> {
     }
 }
 
+fn import_settings(lcu: &mut Lcu, generation: u64, panel: &mut Panel, base: &Path) -> Result<()> {
+    let value = read_settings_backup(base)?;
+    // The two writes are independent. Even a lost first response can change the HUD.
+    panel.forget_minimap();
+    lcu.request(
+        generation,
+        Method::PATCH,
+        GAME,
+        Some(&value["gameSettings"]),
+    )
+    .map_err(|e| format!("Input settings were not sent. Game settings request — {e}"))?;
+    lcu.request(
+        generation,
+        Method::PATCH,
+        INPUT,
+        Some(&value["inputSettings"]),
+    )
+    .map_err(|e| format!("Game settings request acknowledged. Input settings request — {e}"))?;
+    panel.notice = "Game and input settings requests acknowledged. Check both in League.".into();
+    Ok(())
+}
+
 pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) -> Result<()> {
     if !matches!(action, Action::Misc(crate::misc::Action::LoadGroups)) {
         panel.notice.clear();
     }
     let profile_notice = match &action {
-        Action::Status(_) => Some("Status updated"),
-        Action::Availability(_) => Some("Availability updated"),
-        Action::ProfileIcon(_) => Some("Profile icon updated"),
-        Action::ChatIcon(_) => Some("Chat icon updated"),
-        Action::MasteryScore(_) => Some("Mastery updated"),
-        Action::RankDisplay(Some(_)) => Some("Rank updated"),
-        Action::RankDisplay(None) => Some("Rank cleared"),
-        Action::Banner => Some("Banner set to invisible"),
-        Action::Badges(_) => Some("Challenge badges updated"),
-        Action::ChallengePoints(_) => Some("Challenge points updated"),
-        Action::ChallengeRank(_) => Some("Challenge rank updated"),
+        Action::Status(_) => Some("Status request acknowledged"),
+        Action::Availability(_) => Some("Presence request acknowledged"),
+        Action::ProfileIcon(_) => Some("Profile icon request acknowledged"),
+        Action::ChatIcon(_) => Some("Chat icon request acknowledged"),
+        Action::MasteryScore(_) => Some("Mastery display request acknowledged"),
+        Action::RankDisplay(Some(_)) => Some("Rank display request acknowledged"),
+        Action::RankDisplay(None) => Some("Clear rank request acknowledged"),
+        Action::Banner => Some("Hide banner request acknowledged"),
+        Action::Badges(_) => Some("Badge request acknowledged"),
+        Action::ChallengePoints(_) => Some("Challenge points request acknowledged"),
+        Action::ChallengeRank(_) => Some("Challenge rank request acknowledged"),
         _ => None,
     };
     let (method, endpoint, body) = match action {
@@ -232,8 +265,8 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
             }
             return result.map(|_| ());
         }
-        Action::Cleanup(clean) => {
-            panel.notice = crate::windows_ops::cleanup(clean)?;
+        Action::Cleanup(approved) => {
+            panel.notice = crate::windows_ops::cleanup(approved)?;
             return Ok(());
         }
         Action::LaunchLegacy => {
@@ -276,9 +309,9 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
             };
             riot.request(riot.generation, Method::POST, path, body.as_ref())?;
             panel.notice = if resume {
-                "Chat reconnected"
+                "Chat reconnect request acknowledged"
             } else {
-                "Chat disconnected"
+                "Chat disconnect request acknowledged"
             }
             .into();
             return Ok(());
@@ -407,8 +440,8 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
                 .flat_map(|group| &group.skins)
                 .find(|(id, _)| *id == value)
                 .map_or_else(
-                    || "Background updated".into(),
-                    |(_, name)| format!("Background set to {name}"),
+                    || "Background request acknowledged".into(),
+                    |(_, name)| format!("Background request acknowledged for {name}"),
                 );
             return Ok(());
         }
@@ -418,7 +451,7 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
         Action::CloseClient => (Method::POST, "/process-control/v1/process/quit", None),
         Action::Reconnect => (Method::POST, "/lol-gameflow/v1/reconnect", None),
         Action::ReadMinimap => {
-            panel.minimap = None;
+            panel.forget_minimap();
             panel.minimap = Some(read_minimap(lcu, generation)?);
             return Ok(());
         }
@@ -427,14 +460,14 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
                 return Err("Invalid minimap scale".into());
             }
             let value = (value * 100.).round() / 100.;
+            panel.forget_minimap();
             lcu.request(
                 generation,
                 Method::PATCH,
                 GAME,
                 Some(&json!({"HUD":{"MinimapScale":value}})),
             )?;
-            panel.minimap = Some(value);
-            panel.notice = "Minimap scale updated".into();
+            panel.notice = SCALE_ACK.into();
             panel.misc_notice.clone_from(&panel.notice);
             panel.misc_details.clone_from(&panel.notice);
             return Ok(());
@@ -457,23 +490,8 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
             panel.notice = "Exported game and input settings".into();
             return Ok(());
         }
-        Action::ImportSettings => {
-            let value = read_settings_backup(&backup_base()?)?;
-            lcu.request(
-                generation,
-                Method::PATCH,
-                GAME,
-                Some(&value["gameSettings"]),
-            )?;
-            lcu.request(
-                generation,
-                Method::PATCH,
-                INPUT,
-                Some(&value["inputSettings"]),
-            )
-            .map_err(|e| format!("Game settings applied; input settings failed: {e}"))?;
-            panel.notice = "Imported game and input settings".into();
-            return Ok(());
+        Action::ImportSettings(..) => {
+            return import_settings(lcu, generation, panel, &backup_base()?);
         }
     };
     let misc_notice = match endpoint {
@@ -501,7 +519,7 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
     response?;
     panel.notice = misc_notice
         .or(profile_notice)
-        .unwrap_or("Client accepted the change")
+        .unwrap_or("Request acknowledged by the client")
         .into();
     Ok(())
 }
@@ -509,6 +527,7 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lcu::MockRequest;
 
     #[test]
     fn close_client_requests_normal_quit_directly_and_preserves_client_errors() {
@@ -540,6 +559,119 @@ mod tests {
         assert!(validate_backup(&json!({"gameSettings":{},"inputSettings":{}})).is_ok());
         assert!(validate_backup(&json!({"gameSettings":{}})).is_err());
         assert!(validate_backup(&json!({"gameSettings":{},"inputSettings":[]})).is_err());
+    }
+
+    fn import_fixture(payload: Value, steps: Vec<MockRequest>) -> (Panel, Result<()>) {
+        let folder = crate::test_dir::TestDir::new();
+        fs::create_dir(folder.join("F1tExt")).unwrap();
+        fs::write(settings_backup(folder.as_ref()), payload.to_string()).unwrap();
+        let mut panel = Panel {
+            minimap: Some(0.8),
+            ..Default::default()
+        };
+        let mut client = Lcu::mocked(steps);
+        let result = import_settings(&mut client, 1, &mut panel, folder.as_ref());
+        client.assert_mock_complete();
+        (panel, result)
+    }
+
+    fn patch(endpoint: &'static str, body: Value, result: Result<Value>) -> MockRequest {
+        MockRequest {
+            method: Method::PATCH,
+            endpoint,
+            body: Some(body),
+            result,
+        }
+    }
+
+    #[test]
+    fn import_stops_before_dispatch_on_invalid_input_and_after_one_ambiguous_game_write() {
+        let game = json!({"HUD":{"MinimapScale":0.5}});
+        let (panel, result) =
+            import_fixture(json!({"gameSettings":game,"inputSettings":[]}), vec![]);
+        assert!(result.is_err());
+        assert_eq!(panel.minimap, Some(0.8));
+
+        let lost = "Outcome unknown. Client request timed out.";
+        let (panel, result) = import_fixture(
+            json!({"gameSettings":game,"inputSettings":{}}),
+            vec![patch(GAME, game, Err(lost.into()))],
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            format!("Input settings were not sent. Game settings request — {lost}")
+        );
+        assert_eq!(panel.minimap, None);
+        assert!(panel.notice.is_empty());
+    }
+
+    #[test]
+    fn import_reports_each_acknowledgement_and_preserves_input_uncertainty_without_retry() {
+        for failure in [
+            Some("outcome unknown (HTTP 500)"),
+            Some("access rejected (HTTP 403)"),
+            None,
+        ] {
+            let game = json!({"HUD":{"MinimapScale":0.5}});
+            let input = json!({"bindings":{}});
+            let (panel, result) = import_fixture(
+                json!({"gameSettings":game,"inputSettings":input}),
+                vec![
+                    patch(GAME, game, Ok(Value::Null)),
+                    patch(
+                        INPUT,
+                        input,
+                        failure.map_or(Ok(Value::Null), |e| Err(e.into())),
+                    ),
+                ],
+            );
+            assert_eq!(panel.minimap, None);
+            if let Some(reason) = failure {
+                assert_eq!(
+                    result.unwrap_err(),
+                    format!(
+                        "Game settings request acknowledged. Input settings request — {reason}"
+                    )
+                );
+                assert!(panel.notice.is_empty());
+            } else {
+                result.unwrap();
+                assert_eq!(
+                    panel.notice,
+                    "Game and input settings requests acknowledged. Check both in League."
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn minimap_write_needs_a_fresh_read_before_showing_a_scale() {
+        for result in [Ok(Value::Null), Err("Outcome unknown".into())] {
+            let expected = result.clone().map(|_| ());
+            let mut client = Lcu::mocked([
+                patch(GAME, json!({"HUD":{"MinimapScale":0.5}}), result),
+                MockRequest {
+                    method: Method::GET,
+                    endpoint: GAME,
+                    body: None,
+                    result: Ok(json!({"HUD":{"MinimapScale":0.75}})),
+                },
+            ]);
+            let mut panel = Panel {
+                minimap: Some(0.25),
+                ..Default::default()
+            };
+            assert_eq!(
+                run(&mut client, 1, &mut panel, Action::SetMinimap(0.5)),
+                expected
+            );
+            assert_eq!(panel.minimap, None);
+            assert_eq!(panel.misc_notice == SCALE_ACK, expected.is_ok());
+            run(&mut client, 1, &mut panel, Action::ReadMinimap).unwrap();
+            assert_eq!(panel.minimap, Some(0.75));
+            assert!(panel.misc_notice.is_empty() && panel.misc_details.is_empty());
+            client.assert_mock_complete();
+        }
     }
 
     #[test]

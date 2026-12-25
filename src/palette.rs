@@ -1,63 +1,84 @@
-// Palette transcribed from the current F1t Ui::ApplyStyle reference.
+//! Opaque dark surfaces keep text contrast independent of the back buffer.
 use imgui::StyleColor;
 
-pub const BLUE_TEAM: [f32; 4] = [0.45, 0.65, 1.00, 1.00];
-pub const RED_TEAM: [f32; 4] = [1.00, 0.55, 0.45, 1.00];
-pub const FRIEND: [f32; 4] = [1.00, 0.82, 0.35, 1.00];
-pub const WIN: [f32; 4] = [0.40, 0.80, 0.40, 1.00];
-pub const LOSS: [f32; 4] = [0.85, 0.45, 0.45, 1.00];
-pub const STATUS: [f32; 4] = [0.85, 0.85, 0.85, 1.00];
-pub const STATUS_SUCCESS: [f32; 4] = [0.55, 0.85, 0.60, 1.00];
-pub const STATUS_ERROR: [f32; 4] = [1.00, 0.45, 0.40, 1.00];
-pub const PENDING: [f32; 4] = [1.00, 0.85, 0.40, 1.00];
+pub type Color = [f32; 4];
+
+const fn rgb(value: u32) -> Color {
+    [
+        ((value >> 16) & 255) as f32 / 255.,
+        ((value >> 8) & 255) as f32 / 255.,
+        (value & 255) as f32 / 255.,
+        1.,
+    ]
+}
+
+pub const ACCENT: Color = rgb(0x62e1c4);
+pub const MUTED: Color = rgb(0xa7bbcd);
+pub const PANEL: Color = rgb(0x142232);
+pub const RULE: Color = rgb(0x31465a);
+pub const BLUE_TEAM: Color = rgb(0x86c6ff);
+pub const RED_TEAM: Color = rgb(0xff9c92);
+pub const FRIEND: Color = rgb(0xffd48a);
+pub const WIN: Color = rgb(0x6fe3b6);
+pub const LOSS: Color = rgb(0xff978f);
+pub const STATUS: Color = rgb(0xd3e2ef);
+pub const STATUS_SUCCESS: Color = WIN;
+pub const STATUS_ERROR: Color = LOSS;
+pub const PENDING: Color = rgb(0xffcf7c);
 
 pub fn apply(s: &mut imgui::Style) {
-    s.colors[StyleColor::Text as usize] = [1.00, 1.00, 1.00, 1.00];
-    s.colors[StyleColor::TextDisabled as usize] = [0.50, 0.50, 0.50, 1.00];
-    s.colors[StyleColor::WindowBg as usize] = [0.00, 0.00, 0.00, 0.50];
-    s.colors[StyleColor::ChildBg as usize] = [0.01, 0.00, 0.00, 0.00];
-    s.colors[StyleColor::PopupBg as usize] = [0.035, 0.045, 0.055, 0.97];
-    s.colors[StyleColor::Border as usize] = [1.00, 1.00, 1.00, 0.20];
-    s.colors[StyleColor::BorderShadow as usize] = [1.00, 1.00, 1.00, 0.04];
-    s.colors[StyleColor::FrameBg as usize] = [0.10, 0.12, 0.14, 1.00];
-    s.colors[StyleColor::FrameBgHovered as usize] = [1.00, 1.00, 1.00, 0.39];
-    s.colors[StyleColor::FrameBgActive as usize] = [1.00, 1.00, 1.00, 0.39];
-    s.colors[StyleColor::TitleBg as usize] = [0.00, 0.00, 0.00, 0.50];
-    s.colors[StyleColor::TitleBgActive as usize] = [0.00, 0.00, 0.00, 0.50];
-    s.colors[StyleColor::TitleBgCollapsed as usize] = [0.01, 0.00, 0.00, 0.51];
-    s.colors[StyleColor::MenuBarBg as usize] = [0.00, 0.00, 0.00, 0.50];
-    s.colors[StyleColor::ScrollbarBg as usize] = [0.00, 0.00, 0.00, 0.50];
-    s.colors[StyleColor::ScrollbarGrab as usize] = [0.39, 0.39, 0.39, 0.39];
-    s.colors[StyleColor::ScrollbarGrabHovered as usize] = [0.41, 0.41, 0.41, 0.50];
-    s.colors[StyleColor::ScrollbarGrabActive as usize] = [1.00, 1.00, 1.00, 0.63];
-    s.colors[StyleColor::CheckMark as usize] = [1.00, 1.00, 1.00, 1.00];
-    s.colors[StyleColor::SliderGrab as usize] = [0.45, 0.65, 0.78, 1.00];
-    s.colors[StyleColor::SliderGrabActive as usize] = [1.00, 1.00, 1.00, 1.00];
-    s.colors[StyleColor::Button as usize] = [0.39, 0.39, 0.39, 0.39];
-    s.colors[StyleColor::ButtonHovered as usize] = [0.41, 0.41, 0.41, 1.00];
-    s.colors[StyleColor::ButtonActive as usize] = [1.00, 1.00, 1.00, 0.63];
-    s.colors[StyleColor::Header as usize] = [0.39, 0.39, 0.39, 0.39];
-    s.colors[StyleColor::HeaderHovered as usize] = [0.41, 0.41, 0.41, 1.00];
-    s.colors[StyleColor::HeaderActive as usize] = [1.00, 1.00, 1.00, 0.63];
-    s.colors[StyleColor::Separator as usize] = [0.39, 0.39, 0.39, 0.39];
-    s.colors[StyleColor::SeparatorHovered as usize] = [0.41, 0.41, 0.41, 1.00];
-    s.colors[StyleColor::SeparatorActive as usize] = [1.00, 1.00, 1.00, 0.63];
-    s.colors[StyleColor::ResizeGrip as usize] = [0.39, 0.39, 0.39, 0.39];
-    s.colors[StyleColor::ResizeGripHovered as usize] = [0.41, 0.41, 0.41, 1.00];
-    s.colors[StyleColor::ResizeGripActive as usize] = [1.00, 1.00, 1.00, 0.63];
-    s.colors[StyleColor::Tab as usize] = [0.39, 0.39, 0.39, 0.39];
-    s.colors[StyleColor::TabHovered as usize] = [0.41, 0.41, 0.41, 1.00];
-    s.colors[StyleColor::TabActive as usize] = [1.00, 1.00, 1.00, 0.63];
-    s.colors[StyleColor::TabUnfocused as usize] = [0.07, 0.10, 0.15, 0.97];
-    s.colors[StyleColor::TabUnfocusedActive as usize] = [0.14, 0.26, 0.42, 1.00];
-    s.colors[StyleColor::PlotLines as usize] = [0.61, 0.61, 0.61, 1.00];
-    s.colors[StyleColor::PlotLinesHovered as usize] = [1.00, 0.43, 0.35, 1.00];
-    s.colors[StyleColor::PlotHistogram as usize] = [0.90, 0.70, 0.00, 1.00];
-    s.colors[StyleColor::PlotHistogramHovered as usize] = [1.00, 0.60, 0.00, 1.00];
-    s.colors[StyleColor::TextSelectedBg as usize] = [0.26, 0.59, 0.98, 0.35];
-    s.colors[StyleColor::DragDropTarget as usize] = [1.00, 1.00, 0.00, 0.90];
-    s.colors[StyleColor::NavHighlight as usize] = [0.26, 0.59, 0.98, 1.00];
-    s.colors[StyleColor::NavWindowingHighlight as usize] = [1.00, 1.00, 1.00, 0.70];
-    s.colors[StyleColor::NavWindowingDimBg as usize] = [0.80, 0.80, 0.80, 0.20];
-    s.colors[StyleColor::ModalWindowDimBg as usize] = [0.80, 0.80, 0.80, 0.35];
+    use StyleColor::*;
+    s.use_dark_colors();
+    for (slot, color) in [
+        (Text, rgb(0xe7f0f8)),
+        (TextDisabled, MUTED),
+        (WindowBg, rgb(0x0d1722)),
+        (ChildBg, [0.; 4]),
+        (PopupBg, rgb(0x182939)),
+        (Border, RULE),
+        (BorderShadow, [0.; 4]),
+        (FrameBg, rgb(0x192b3c)),
+        (FrameBgHovered, rgb(0x253f53)),
+        (FrameBgActive, rgb(0x2b5266)),
+        (TitleBg, PANEL),
+        (TitleBgActive, rgb(0x204353)),
+        (TitleBgCollapsed, PANEL),
+        (MenuBarBg, PANEL),
+        (ScrollbarBg, rgb(0x101d2a)),
+        (ScrollbarGrab, rgb(0x415c72)),
+        (ScrollbarGrabHovered, rgb(0x59768c)),
+        (ScrollbarGrabActive, ACCENT),
+        (CheckMark, rgb(0xc6fff2)),
+        (SliderGrab, rgb(0x5cafaa)),
+        (SliderGrabActive, ACCENT),
+        (Button, rgb(0x253c50)),
+        (ButtonHovered, rgb(0x31536a)),
+        (ButtonActive, rgb(0x22635f)),
+        (Header, rgb(0x1b4b50)),
+        (HeaderHovered, rgb(0x285766)),
+        (HeaderActive, rgb(0x255e61)),
+        (Separator, RULE),
+        (SeparatorHovered, BLUE_TEAM),
+        (SeparatorActive, ACCENT),
+        (ResizeGrip, RULE),
+        (ResizeGripHovered, BLUE_TEAM),
+        (ResizeGripActive, ACCENT),
+        (Tab, PANEL),
+        (TabHovered, rgb(0x285766)),
+        (TabActive, rgb(0x1c5659)),
+        (TabUnfocused, PANEL),
+        (TabUnfocusedActive, rgb(0x204353)),
+        (TableHeaderBg, rgb(0x203549)),
+        (TableBorderStrong, RULE),
+        (TableBorderLight, rgb(0x213446)),
+        (TableRowBg, PANEL),
+        (TableRowBgAlt, rgb(0x192a3b)),
+        (TextSelectedBg, [0.16, 0.57, 0.62, 0.60]),
+        (NavHighlight, ACCENT),
+        (NavWindowingHighlight, ACCENT),
+        (NavWindowingDimBg, [0.02, 0.05, 0.09, 0.55]),
+        (ModalWindowDimBg, [0.02, 0.05, 0.09, 0.77]),
+    ] {
+        s.colors[slot as usize] = color;
+    }
 }
