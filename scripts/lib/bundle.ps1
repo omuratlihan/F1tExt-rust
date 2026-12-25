@@ -1,3 +1,5 @@
+. "$PSScriptRoot/notices.ps1"
+
 # Reconstruct exactly the permitted flat payload from local qualification, including the
 # canonical inventory bytes. No entry name or destination is chosen by the archive.
 function Get-Payload($pair) {
@@ -5,8 +7,6 @@ function Get-Payload($pair) {
     $desktop = $pair.desktop
     $native = $core.native
     $vcpkg = $native.vcpkg
-    $exe = "$Artifacts/$($core.id)/candidate/f1t-rust.exe"
-    Assert-Binary $core.artifact $exe
     $provenance = [ordered]@{
         schema='f1text.candidate/1'; classification='LOCAL CANDIDATE'
         package='f1t-rust'; version=$core.artifact.version; target=$core.target
@@ -29,6 +29,39 @@ Windows fonts and system graphics components are external prerequisites.
 See provenance.json for build identity and inventory.json for the payload hashes.
 The accompanying license files do not constitute a redistribution clearance.
 '@
+    New-DistributionFiles $core $provenance $instructions
+}
+
+function Get-RehearsalFiles($core) {
+    if ($core.source.dirty -or $core.core -cne 'PASS' -or $core.desktop -cne 'NOT RUN' -or $core.fullLocal) {
+        throw 'Private rehearsal requires a clean Core receipt'
+    }
+    $provenance=[ordered]@{
+        schema='f1text.rehearsal/1'; classification='PRIVATE OFFLINE REHEARSAL ONLY'
+        commit=$core.source.head; inputDigest=$core.source.digest; lock=$core.source.inputs['Cargo.lock']
+        target=$core.target; version=$core.artifact.version; executable=$core.artifact.sha256
+        rustc=($core.rust.rustc -split '\r?\n')[0]; nativeDigest=$core.nativeDigest
+        msvc=$core.native.compiler; linker=$core.native.linker; sdk=$core.native.version
+        core=$core.id; tests=$core.tests; desktop='NOT RUN'; liveClient='NOT RUN'
+        hosted='REQUIRES SEPARATE EVIDENCE'; publicRelease='UNQUALIFIED'
+    }
+    $instructions=@'
+PRIVATE OFFLINE REHEARSAL ONLY. Windows x64. Unsigned. Do not distribute.
+Desktop interaction, live compatibility and capture behavior are unqualified.
+Do not start this executable with no arguments or connect it to a real account.
+Use scripts/test-distribution.ps1 with the original Core receipt in its matching
+checkout to rebuild, extract and smoke-test the archive with synthetic data.
+Windows fonts and graphics components are external prerequisites.
+See provenance.json and inventory.json for source identity and payload hashes.
+See components.json and THIRD-PARTY-NOTICES.txt for dependency information.
+Licensing and the corresponding source distribution require release review.
+'@
+    New-DistributionFiles $core $provenance $instructions
+}
+
+function New-DistributionFiles($core,$provenance,[string]$instructions) {
+    $exe = "$Artifacts/$($core.id)/candidate/f1t-rust.exe"
+    Assert-Binary $core.artifact $exe
     $files = [ordered]@{
         'f1t-rust.exe'=[IO.File]::ReadAllBytes($exe)
         'LICENSE'=[IO.File]::ReadAllBytes("$Repo/LICENSE")
@@ -36,12 +69,18 @@ The accompanying license files do not constitute a redistribution clearance.
         'READ-ME.txt'=$Utf8.GetBytes($instructions.Replace([string][char]13,[string]::Empty)+[char]10)
         'provenance.json'=$Utf8.GetBytes((Get-Json $provenance))
     }
+    $dependencies=Get-ComponentFiles $core
+    foreach ($key in $dependencies.Keys) { $files.Add($key,$dependencies[$key]) }
     $inventory = [ordered]@{}
     foreach ($key in $files.Keys) {
         $inventory[$key]=[ordered]@{size=$files[$key].Length; sha256=[Convert]::ToHexString(
             [Security.Cryptography.SHA256]::HashData($files[$key]))}
     }
     if ($inventory['f1t-rust.exe'].sha256 -cne $core.artifact.sha256) { throw 'Executable changed during packaging' }
+    if ($inventory.LICENSE.sha256 -cne $core.source.inputs.LICENSE -or
+        $inventory['imgui-LICENSE.txt'].sha256 -cne $core.source.inputs['native/imgui/LICENSE.txt']) {
+        throw 'License changed during packaging'
+    }
     $files['inventory.json']=$Utf8.GetBytes((Get-Json $inventory))
     $files
 }
@@ -76,6 +115,8 @@ function Write-Candidate([string]$path,$files) {
         try {
             foreach ($key in $files.Keys) {
                 $entry=$archive.CreateEntry($key)
+                # Equal inputs on the same runtime must reproduce the ZIP.
+                $entry.LastWriteTime=[DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
                 $entry.ExternalAttributes=32
                 $output=$entry.Open()
                 try { $output.Write($files[$key],0,$files[$key].Length) } finally { $output.Dispose() }

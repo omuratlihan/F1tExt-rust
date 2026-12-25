@@ -247,3 +247,13 @@ function Import-Core([string]$id,$bootstrap=$null) {
     }
     $core
 }
+
+# End-of-run validation for local consumers. Include the seal, original
+# evidence, build tools and executable even after lengthy render runs.
+function Assert-CoreLink($original,[string]$seal) {
+    $verified=Import-Core $original.id
+    if ((Get-Json $verified) -cne (Get-Json $original) -or
+        (Get-Sha "$Artifacts/$($original.id)/receipt.json") -cne $seal) {
+        throw 'Core record changed'
+    }
+}

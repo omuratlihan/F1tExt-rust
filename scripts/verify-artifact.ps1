@@ -35,6 +35,6 @@ $null=Invoke-Attempt artifact 'Independent extraction and synthetic startup' {
         $run.smoke=Assert-Capture $root 'Direct3D 11' 'built'
         if ($run.smoke -cne $StatsReference) { throw 'Changed Stats output' }
         Assert-Payload $files $destination
-        Assert-CurrentCore $pair.core
+        Assert-CoreLink $pair.core $run.coreSeal
     } finally { $lock.Dispose() }
 }

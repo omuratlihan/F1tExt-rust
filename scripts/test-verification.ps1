@@ -254,6 +254,30 @@ function Test-DesktopLease {
     Confirm-Control 'lease bytes unchanged' ((Get-Sha "$root/lease.json") -ceq $lease.seal)
 }
 
+function Test-DistributionInputs {
+    $log="$ev/compiler.json"
+    $lockHash=Get-Sha "$Repo/Cargo.lock"
+    $record=@{reason='compiler-artifact';package_id='registry+https://github.com/rust-lang/crates.io-index#imgui@0.12.0'}
+    [IO.File]::WriteAllLines($log,@((Get-Json $record),(Get-Json $record)),$Utf8)
+    $digest=Get-Sha $log
+    $compiled=@(Get-CompiledCrates $log $lockHash $digest)
+    Confirm-Control 'one checksum per compiled registry version' ($compiled.Count -eq 1 -and
+        $compiled[0].name -ceq 'imgui' -and $compiled[0].sha256 -cmatch '^[0-9A-F]{64}$')
+    Confirm-Refusal 'substituted crate archive' { Read-CrateNotices $compiled[0] $log } 'checksum mismatch'
+    Confirm-Refusal 'stale dependency inventory' { Get-CompiledCrates $log 'different' $digest } 'Cargo lock changed'
+    $record.package_id='registry+https://github.com/rust-lang/crates.io-index#unlisted@0.0.0'
+    [IO.File]::WriteAllText($log,(Get-Json $record),$Utf8)
+    Confirm-Refusal 'changed build log' { Get-CompiledCrates $log $lockHash $digest } 'Build inventory changed'
+    Confirm-Refusal 'unlisted crate input' { Get-CompiledCrates $log $lockHash (Get-Sha $log) } 'Unverified compiler input'
+    $record.package_id='path+file:///X:/synthetic#f1t-rust@0.1.0'
+    [IO.File]::WriteAllText($log,(Get-Json $record),$Utf8)
+    Confirm-Refusal 'unrelated local package' { Get-CompiledCrates $log $lockHash (Get-Sha $log) } 'Unknown local compiler input'
+    Confirm-Refusal 'dirty rehearsal' { Get-RehearsalFiles @{source=@{dirty=$true}} } 'clean Core receipt'
+    Confirm-Refusal 'rehearsal cannot qualify a package' {
+        Import-Attempt ('rehearsal-'+('0'*32)) package
+    } 'Invalid package run ID'
+}
+
 function Test-Archive {
     Confirm-Refusal 'reject private path in packed instructions' {
         Write-Candidate "$ev/unsafe.zip" @{'READ-ME.txt'=$Utf8.GetBytes($Repo.Replace('\','/'))}
@@ -270,6 +294,13 @@ function Test-Archive {
     $zip="$ev/fixture.zip"
     Write-Candidate $zip $files
     $digest=Get-Sha $zip
+    $repeat="$ev/reproduced.zip"
+    Write-Candidate $repeat $files
+    $reader=[IO.Compression.ZipFile]::OpenRead($repeat)
+    try {
+        Confirm-Control 'repeatable ZIP from identical bytes' ((Get-Sha $repeat) -ceq $digest -and
+            $reader.Entries[0].LastWriteTime.Year -eq 2000)
+    } finally { $reader.Dispose() }
     $extracted="$ev/extracted"
     Expand-CheckedCandidate $zip $digest $files $extracted
     [IO.File]::WriteAllText("$extracted/f1t-rust.exe",'evil')
@@ -317,6 +348,7 @@ $null=Invoke-Attempt tooling 'Controlled negative suite' {
     Test-OffscreenContract
     Test-Qualification
     Test-DesktopLease
+    Test-DistributionInputs
     Test-Archive
     Assert-Source $run.source (Get-Source)
     Write-Host "$($run.controls.Count) tooling controls"

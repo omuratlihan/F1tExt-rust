@@ -12,6 +12,7 @@ $null=Invoke-Attempt offscreen 'Fixed synthetic render comparison and process sa
     if ($core.source.dirty) { throw 'BLOCKED clean committed Core required' }
     $run.source=$core.source
     $run.coreId=$CoreId
+    $run.coreSeal=Get-Sha "$Artifacts/$CoreId/receipt.json"
     $run.core='PASS'
     $run.environment='OFFSCREEN/SYNTHETIC'
     $run.input='No presentation, desktop input, clipboard, client or worker dispatch'
@@ -24,6 +25,6 @@ $null=Invoke-Attempt offscreen 'Fixed synthetic render comparison and process sa
     try {
         Assert-Binary $core.artifact $exe
         Invoke-OffscreenMatrix $core $exe
-        Assert-Source $run.source (Get-Source)
+        Assert-CoreLink $core $run.coreSeal
     } finally { $held.Dispose() }
 }
