@@ -538,6 +538,7 @@ fn run_window(
         Model::default()
     };
     let mut view = ui::View::default();
+    view.live = live;
     view.prefs = prefs;
     view.ready = view.prefs.game.clone();
     view.saves.error = preferences_error;
@@ -668,7 +669,9 @@ fn run_window(
                             StatsEvent::Completed(_, next, status)
                             | StatsEvent::MatchRead(_, next, status) => (next, status),
                             StatsEvent::Stopped => {
-                                error = "Stats worker unavailable".into();
+                                pending_report = None;
+                                view.stop_availability("Stats worker unavailable");
+                                error = "Stats worker unavailable. Check the client before repeating a pending action.".into();
                                 window.request_redraw();
                                 return;
                             }
@@ -865,7 +868,9 @@ fn run_window(
                 let connection_changed = model.generation != next.generation
                     || model.connected != next.connected
                     || model.player.puuid != next.player.puuid;
-                if model.generation != next.generation {
+                if model.generation != next.generation
+                    || (!model.player.puuid.is_empty() && model.player.puuid != next.player.puuid)
+                {
                     pending_report = None;
                     view.reset_session();
                     loading = None;
@@ -1292,11 +1297,21 @@ fn run_window(
                     && loading.is_none()
                     && Instant::now() >= pending.due
                 {
-                    if requests.try_load_report(pending.generation, pending.game_id) {
-                        pending.in_flight = true;
-                        pending.attempts += 1;
+                    if pending.generation != model.generation {
+                        pending_report = None;
                     } else {
-                        pending.due = Instant::now() + Duration::from_millis(250);
+                        match requests.try_load_report(&model, pending.game_id) {
+                            Ok(true) => {
+                                pending.in_flight = true;
+                                pending.attempts += 1;
+                            }
+                            Ok(false) => pending.due = Instant::now() + Duration::from_millis(250),
+                            Err(message) => {
+                                pending_report = None;
+                                view.postgame_status = format!("Report review unavailable: {message}");
+                                window.request_redraw();
+                            }
+                        }
                     }
                 }
                 if view.saves.autosave(Instant::now(), || view.prefs.save()) {

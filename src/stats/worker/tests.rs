@@ -257,6 +257,143 @@ fn idle_disconnect_and_lost_sink_close_both_request_slots() {
 }
 
 #[test]
+fn a_ui_write_cannot_follow_a_player_change_in_the_same_generation() {
+    let mut client = Lcu::mocked([player("Current"), rank("GOLD")]);
+    let (requests, inbox) = channel(Default::default());
+    let mut stale = Model {
+        generation: 1,
+        connected: true,
+        ..Model::default()
+    };
+    stale.player.puuid = "Previous".into();
+    let mut state = State::default();
+    let write = Job::Control(controls::Action::Status("must not be sent".into()));
+    let mut loading = Some(write.label());
+    requests.submit(&stale, &mut state, write).unwrap();
+    let mut current = stale.clone();
+    current.player.puuid = "Current".into();
+    let mut calls = 0;
+    let mut completed = false;
+    let mut refresh = connected();
+    inbox.run(
+        &mut client,
+        |lcu| {
+            calls += 1;
+            if calls == 3 {
+                // First iteration identifies the player and drops the stale
+                // write. The next iteration must still serve current work.
+                requests
+                    .submit(&current, &mut State::default(), Job::Rank)
+                    .unwrap();
+            }
+            refresh(lcu)
+        },
+        |event| {
+            if matches!(event, Event::Session(..)) {
+                assert!(event.project(&stale, &mut state, &mut loading));
+                assert_eq!(loading, None);
+                return true;
+            }
+            let Event::Completed(1, model, message) = event else {
+                panic!("unexpected event")
+            };
+            assert_eq!(model.player.puuid, "Current");
+            assert!(message.is_empty() && !model.ranks.is_empty());
+            completed = true;
+            false
+        },
+    );
+    assert!(completed);
+    client.assert_mock_complete();
+}
+
+#[test]
+fn waiting_for_identity_never_admits_an_account_command_but_allows_local_launch() {
+    let model = Model {
+        generation: 1,
+        connected: true,
+        ..Model::default()
+    };
+    let (requests, inbox) = channel(Default::default());
+    let mut state = State::default();
+    for job in [
+        Job::Control(controls::Action::Misc(crate::misc::Action::FriendRequests(
+            false,
+        ))),
+        Job::Control(controls::Action::Misc(crate::misc::Action::Refund(
+            String::new(),
+        ))),
+        Job::Control(controls::Action::Status("test".into())),
+        Job::Draft(champ_select::Action::Dodge(None)),
+        Job::Social(crate::stats::Social::Block),
+        Job::Builds(crate::builds::Action::DeleteRunes(Default::default())),
+    ] {
+        assert!(!job.allowed_for(&model));
+        assert_eq!(
+            requests.submit(&model, &mut state, job),
+            Err("Waiting for the connected player")
+        );
+        assert!(matches!(
+            inbox.jobs.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+    let offline = Model::default();
+    requests
+        .submit(
+            &offline,
+            &mut state,
+            Job::Control(controls::Action::LaunchLegacy),
+        )
+        .unwrap();
+    assert!(matches!(
+        inbox.jobs.try_recv(),
+        Ok(Work::Foreground(
+            0,
+            _,
+            Job::Control(controls::Action::LaunchLegacy)
+        ))
+    ));
+}
+
+#[test]
+fn background_reports_only_retry_a_full_queue_and_worker_loss_is_observable() {
+    let (requests, inbox) = channel(Default::default());
+    let model = identified_model();
+    let mut state = State::default();
+    assert_eq!(requests.try_load_report(&model, 42), Ok(true));
+    assert_eq!(requests.try_load_report(&model, 43), Ok(false));
+    drop(inbox);
+    assert!(Event::Stopped.project(&model, &mut state, &mut None));
+    assert_eq!(
+        requests.try_load_report(&model, 43),
+        Err("Stats worker unavailable")
+    );
+}
+
+#[test]
+fn foreground_worker_loss_and_closing_cannot_leave_controls_busy() {
+    let closing = Arc::new(AtomicBool::new(false));
+    let (requests, inbox) = channel(closing.clone());
+    let model = identified_model();
+    let mut state = State::default();
+    let mut loading = Some(Job::Rank.label());
+    requests.submit(&model, &mut state, Job::Rank).unwrap();
+    drop(inbox);
+    assert!(Event::Stopped.project(&model, &mut state, &mut loading));
+    assert!(loading.is_none());
+    assert_eq!(
+        requests.submit(&model, &mut state, Job::Rank),
+        Err("Stats worker unavailable")
+    );
+    closing.store(true, Ordering::Relaxed);
+    assert_eq!(
+        requests.submit(&model, &mut state, Job::Rank),
+        Err("Application closing")
+    );
+}
+
+#[test]
 fn uncertain_write_is_not_confirmed_or_replayed_when_delivery_fails() {
     let mut client = Lcu::mocked([
         player("Current"),

@@ -1283,7 +1283,7 @@ pub fn run(
         Action::Dodge(expected) => {
             let expected = expected.filter(|id| *id > 0);
             let game = game.filter(|id| *id > 0);
-            if expected.is_some() && expected != game {
+            if expected != game {
                 return Err("Champ select changed; click Dodge again for the current room".into());
             }
             dodge(lcu, generation, game, closing)
@@ -1308,9 +1308,20 @@ fn dodge(
         if result.as_ref().is_ok() || route == DODGE_FALLBACK {
             std::thread::sleep(Duration::from_millis(160));
         }
-        let phase = lcu.get(generation, PHASE)?;
+        let phase = lcu
+            .get(generation, PHASE)
+            .map_err(|error| format!("Dodge outcome unknown. Check the current room. {error}"))?;
         if phase != "ChampSelect" {
             return dodge_result(&phase);
+        }
+        // Only a missing legacy route or an acknowledgement with an
+        // observed still-open room can lead to the existing fallback.
+        // Timeout, access denial and ambiguous HTTP results never authorize
+        // another POST or a private-lobby close.
+        if let Err(error) = &result
+            && error != "Client returned HTTP 404"
+        {
+            return Err(error.clone());
         }
         // Without a game id, try each route once but never keep retrying an unidentified room.
         if (game.is_none() && route == DODGE_FALLBACK) || Instant::now() >= deadline {
@@ -1587,6 +1598,58 @@ mod tests {
             "Cell 2  ->  hidden"
         );
         lcu.assert_mock_complete();
+    }
+
+    #[test]
+    fn dodge_does_not_replay_an_ambiguous_or_denied_write() {
+        use crate::lcu::MockRequest;
+        for error in [
+            "Client request timed out",
+            "outcome unknown (HTTP 500)",
+            "access rejected (HTTP 403)",
+            "Invalid client response",
+        ] {
+            let step = |method, endpoint, result| MockRequest {
+                method,
+                endpoint,
+                body: None,
+                result,
+            };
+            let mut lcu = Lcu::mocked([
+                step(Method::GET, PHASE, Ok(json!("ChampSelect"))),
+                step(Method::GET, SESSION, Ok(json!({"gameId": 12}))),
+                step(Method::POST, DODGE, Err(error.into())),
+                step(Method::GET, PHASE, Ok(json!("ChampSelect"))),
+            ]);
+            assert_eq!(
+                run(&mut lcu, 1, Action::Dodge(Some(12)), None, &[]).unwrap_err(),
+                error
+            );
+            lcu.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn unidentified_confirmation_cannot_dodge_a_newly_identified_game() {
+        use crate::lcu::MockRequest;
+        for confirmed in [None, Some(0)] {
+            let step = |endpoint, value| MockRequest {
+                method: Method::GET,
+                endpoint,
+                body: None,
+                result: Ok(value),
+            };
+            let mut lcu = Lcu::mocked([
+                step(PHASE, json!("ChampSelect")),
+                step(SESSION, json!({"gameId": 73})),
+            ]);
+            assert!(
+                run(&mut lcu, 1, Action::Dodge(confirmed), None, &[])
+                    .unwrap_err()
+                    .contains("changed")
+            );
+            lcu.assert_mock_complete();
+        }
     }
 
     #[test]

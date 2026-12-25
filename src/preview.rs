@@ -18,8 +18,11 @@ enum Page<'a> {
     Tools,
     Profile,
     Players,
+    PlayerResult,
+    Builds,
     Game,
     Draft,
+    Postgame,
     Report,
     Automation(&'a str),
 }
@@ -82,7 +85,10 @@ fn parse(args: &[String]) -> Result<Capture<'_>, &'static str> {
         ["--capture-tools", path] => (Page::Tools, *path),
         ["--capture-profile", path] => (Page::Profile, *path),
         ["--capture-players", path] => (Page::Players, *path),
+        ["--capture-player-result", path] => (Page::PlayerResult, *path),
+        ["--capture-builds", path] => (Page::Builds, *path),
         ["--capture-game", path] => (Page::Game, *path),
+        ["--capture-postgame", path] => (Page::Postgame, *path),
         ["--capture-draft", path] => (Page::Draft, *path),
         ["--capture-report", path] => (Page::Report, *path),
         ["--capture-automation", case, path] => (Page::Automation(case), *path),
@@ -116,8 +122,6 @@ fn lobby(model: &mut Model, view: &mut ui::View) {
     }];
     model.draft.phase = "Lobby".into();
     view.ready.honor = true;
-    view.honor_status = "Honored 1 of 1: SUPPORT - Nami - Preview#TEST [pick]".into();
-    view.postgame_status = "Returned to lobby".into();
     view.ready
         .preferred
         .push(("premade-b".into(), "Premade Two#TR1".into()));
@@ -161,7 +165,7 @@ pub fn draft(model: &mut Model, view: &mut ui::View) {
             observations: vec!["Synthetic layout preview".into()],
             ..Default::default()
         }],
-        notice: "Synthetic layout preview".into(),
+        notice: String::new(),
     };
 }
 
@@ -175,6 +179,28 @@ fn seed(page: Page<'_>) -> Result<(Model, ui::View), String> {
     if let Page::History(case) = page {
         seed_history(case, &mut model, &mut view.history)?;
     }
+    if page == Page::PlayerResult {
+        let mut result = model.people[1].clone();
+        result.puuid = "00000000-0000-0000-0000-000000000001".into();
+        model.inspected_id = 42;
+        model.inspected_json = r#"{"fixture":true,"summonerId":42}"#.into();
+        view.prefs.player_name.clone_from(&result.name);
+        model.inspected = Some((
+            result,
+            vec![
+                "Solo/Duo · Gold IV · 36 LP".into(),
+                "Flex · Unranked".into(),
+            ],
+        ));
+    }
+    if page == Page::Builds {
+        view.prefs.builds_open = true;
+        model.builds.account = 1;
+        model.builds.sets = vec![("F1tExt-demo".into(), "Practice".into())];
+        model.builds.runes = vec![(1, "Fixture page".into())];
+        model.builds.builtin_runes = vec!["Built-in preset".into()];
+        model.draft.phase = "EndOfGame".into();
+    }
     if page == Page::Privacy {
         view.prefs.stream_proof = true;
         view.saves.record(Ok(()));
@@ -185,11 +211,11 @@ fn seed(page: Page<'_>) -> Result<(Model, ui::View), String> {
     }
     if matches!(
         page,
-        Page::Game | Page::Report | Page::Draft | Page::Automation(_)
+        Page::Game | Page::Report | Page::Draft | Page::Postgame | Page::Automation(_)
     ) {
         lobby(&mut model, &mut view);
     }
-    if matches!(page, Page::Draft | Page::Report) {
+    if matches!(page, Page::Draft | Page::Report | Page::Postgame) {
         draft(&mut model, &mut view);
         view.preview_report = page == Page::Report;
         let request = counter::Request::new(
@@ -203,6 +229,13 @@ fn seed(page: Page<'_>) -> Result<(Model, ui::View), String> {
         let result = counter_fixture(&request);
         view.patch = patch::State::Ready(request.patch.clone());
         view.preview_counter(request, result);
+        if matches!(page, Page::Postgame | Page::Report) {
+            model.draft.phase = "EndOfGame".into();
+            model.draft.active = false;
+            view.honor_status =
+                "Honor requests acknowledged: 1 of 1 · Support · Preview#TEST".into();
+            view.postgame_status = "Auto lobby waiting for the client".into();
+        }
     } else {
         view.display_patch = "Test data".into();
     }
@@ -241,7 +274,7 @@ pub fn render(args: &[String]) -> Result<(), Box<dyn Error>> {
         Page::Launch => ui::Tab::Launch,
         Page::Tools => ui::Tab::Tools,
         Page::Profile => ui::Tab::Profile,
-        Page::Players => ui::Tab::Players,
+        Page::Players | Page::PlayerResult => ui::Tab::Players,
         _ => ui::Tab::Game,
     };
     let logical = if capture.minimum {

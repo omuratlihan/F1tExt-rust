@@ -170,6 +170,24 @@ pub(crate) struct MockRequest {
     pub result: Result<Value>,
 }
 
+// A failure after dispatch cannot establish whether a write took effect.
+// Keep read errors and the existing route-absence signal stable for callers.
+fn response_error(write: bool, reason: &str) -> String {
+    if write {
+        format!("Outcome unknown. {reason}. Check the client before repeating the action.")
+    } else {
+        reason.to_owned()
+    }
+}
+
+fn status_error(write: bool, code: u16) -> String {
+    if write && code != 404 {
+        crate::automation::Outcome::http(code).message()
+    } else {
+        format!("Client returned HTTP {code}")
+    }
+}
+
 impl Lcu {
     pub fn binding(&self) -> Binding {
         Binding(
@@ -301,29 +319,31 @@ impl Lcu {
             }
             return step.result;
         }
+        let write = method != reqwest::Method::GET;
         let response = self
             .prepare(generation, method, endpoint, body)?
             .send()
             .map_err(|error| {
-                if error.is_timeout() {
-                    "Client request timed out"
-                } else {
-                    "Client request failed"
-                }
+                response_error(
+                    write,
+                    if error.is_timeout() {
+                        "Client request timed out"
+                    } else {
+                        "Client request failed"
+                    },
+                )
             })?;
         if !response.status().is_success() {
-            return Err(format!(
-                "Client returned HTTP {}",
-                response.status().as_u16()
-            ));
+            return Err(status_error(write, response.status().as_u16()));
         }
         let bytes = response
             .bytes()
-            .map_err(|_| "Could not read client response")?;
+            .map_err(|_| response_error(write, "Could not read client response"))?;
         if bytes.is_empty() {
             Ok(Value::Null)
         } else {
-            serde_json::from_slice(&bytes).map_err(|_| "Invalid client response".into())
+            serde_json::from_slice(&bytes)
+                .map_err(|_| response_error(write, "Invalid client response"))
         }
     }
 
@@ -421,6 +441,25 @@ impl Lcu {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn write_errors_distinguish_access_denial_and_lost_results_from_read_errors() {
+        use super::{response_error, status_error};
+        for reason in [
+            "Client request timed out",
+            "Client request failed",
+            "Could not read client response",
+            "Invalid client response",
+        ] {
+            assert_eq!(response_error(false, reason), reason);
+            let message = response_error(true, reason);
+            assert!(message.contains("Outcome unknown") && message.contains(reason));
+        }
+        assert_eq!(status_error(false, 500), "Client returned HTTP 500");
+        assert!(status_error(true, 500).contains("unknown"));
+        assert!(status_error(true, 403).contains("rejected"));
+        assert_eq!(status_error(true, 404), "Client returned HTTP 404");
+    }
+
     use super::Session;
 
     #[test]

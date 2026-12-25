@@ -328,13 +328,15 @@ pub fn run(lcu: &mut Lcu, g: u64, panel: &mut Panel, action: Action) -> Result<(
             panel.sent.clear();
             if matches!(id, 400 | 420 | 440 | 490) {
                 lcu.request(g, Method::PUT, ROLES, Some(&role_body(roles)))
-                    .map_err(|error| format!("Lobby created, role selection failed: {error}"))?;
+                    .map_err(|error| {
+                        format!("Lobby request acknowledged. Role selection failed: {error}")
+                    })?;
             }
-            "Lobby created".into()
+            "Create lobby request acknowledged".into()
         }
         Action::Roles(roles) => {
             lcu.request(g, Method::PUT, ROLES, Some(&role_body(roles)))?;
-            "Roles updated".into()
+            "Roles request acknowledged".into()
         }
         Action::Search(start) => {
             let expected = if start { "Lobby" } else { "Matchmaking" };
@@ -348,9 +350,9 @@ pub fn run(lcu: &mut Lcu, g: u64, panel: &mut Panel, action: Action) -> Result<(
                 None,
             )?;
             if start {
-                "Queue started"
+                "Start queue request acknowledged"
             } else {
-                "Queue stopped"
+                "Stop queue request acknowledged"
             }
             .into()
         }
@@ -361,7 +363,7 @@ pub fn run(lcu: &mut Lcu, g: u64, panel: &mut Panel, action: Action) -> Result<(
             lcu.request(g, Method::DELETE, LOBBY, None)?;
             panel.sent.clear();
             panel.invited.clear();
-            "Lobby closed".into()
+            "Close lobby request acknowledged".into()
         }
         Action::Ready(accept) => {
             if lcu.get(g, PHASE)? != "ReadyCheck" {
@@ -375,9 +377,9 @@ pub fn run(lcu: &mut Lcu, g: u64, panel: &mut Panel, action: Action) -> Result<(
                 None,
             )?;
             if accept {
-                "Match accepted"
+                "Accept match request acknowledged"
             } else {
-                "Match declined"
+                "Decline match request acknowledged"
             }
             .into()
         }
@@ -388,7 +390,7 @@ pub fn run(lcu: &mut Lcu, g: u64, panel: &mut Panel, action: Action) -> Result<(
                 "/lol-end-of-game/v1/state/dismiss-stats",
                 None,
             )?;
-            "End-of-game stats dismissed".into()
+            "Dismiss stats request acknowledged".into()
         }
         Action::RefreshInvites => {
             refresh_invites(lcu, g, panel)?;
@@ -420,7 +422,7 @@ pub fn run(lcu: &mut Lcu, g: u64, panel: &mut Panel, action: Action) -> Result<(
                     .into_iter()
                     .map(|friend| (friend.puuid.clone(), friend.name.clone())),
             );
-            format!("Invited {count}")
+            format!("Lobby invitations acknowledged for {count} players")
         }
         Action::Answer(id, accept) => {
             let verb = if accept { "accept" } else { "decline" };
@@ -432,9 +434,9 @@ pub fn run(lcu: &mut Lcu, g: u64, panel: &mut Panel, action: Action) -> Result<(
             lcu.request(g, Method::POST, url.path(), None)?;
             panel.received.retain(|invite| invite.id != id);
             if accept {
-                "Invite accepted"
+                "Accept invitation request acknowledged"
             } else {
-                "Invite declined"
+                "Decline invitation request acknowledged"
             }
             .into()
         }

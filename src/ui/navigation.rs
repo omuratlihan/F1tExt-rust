@@ -1,4 +1,4 @@
-use super::{View, compact_label, counter_controls, game, palette, right_align, status};
+use super::{View, compact_label, counter_controls, palette, play::game, right_align, status};
 use crate::{
     patch,
     stats::{Job, Model},
@@ -78,7 +78,7 @@ fn shortcut(ui: &Ui, tabs: &[Tab]) -> Option<Tab> {
 fn connection(m: &Model) -> (&'static str, palette::Color) {
     if !m.connected {
         ("Waiting for League", palette::MUTED)
-    } else if m.player.puuid.is_empty() {
+    } else if !m.identified() {
         ("Connected · Waiting for player", palette::PENDING)
     } else {
         ("Connected", palette::ACCENT)
@@ -207,7 +207,7 @@ impl View {
                     ui.separator();
                     ui.text("Bottom lane");
                     if let Some(Job::CounterPickable(_, session, attempt)) =
-                        counter_controls(ui, model, self)
+                        counter_controls(ui, model, self, true)
                     {
                         self.counter_pickable_needed = false;
                         self.counter_pickable_pending = true;
@@ -274,31 +274,37 @@ impl View {
     ) -> Option<Job> {
         match tab {
             Tab::Launch => {
+                if let Some(label) = loading {
+                    ui.text_colored(palette::PENDING, label);
+                }
                 status(ui, error);
                 status(ui, &self.local_status);
+                let _busy = ui.begin_disabled(loading.is_some());
                 self.launch(ui)
             }
             Tab::Game => {
                 self.game_visible = true;
-                let _disabled = ui.begin_disabled(loading.is_some() || !model.connected);
+                let _identity = ui.begin_disabled(!model.identified());
                 game(ui, model, self, loading, error)
             }
             Tab::Profile => {
                 self.message(ui, model, loading, error);
-                let _disabled = ui.begin_disabled(loading.is_some());
+                let _disabled = ui.begin_disabled(loading.is_some() || !model.identified());
                 self.profile(ui, model, loading.is_some())
             }
-            Tab::Players => self.players(ui, model, loading, error),
+            Tab::Players => {
+                let _identity = ui.begin_disabled(!model.identified());
+                self.players(ui, model, loading, error)
+            }
             Tab::Stats => self.stats_page(ui, model, loading, error),
             Tab::Tools => {
                 self.misc_visible = true;
                 if let Some(label) = loading {
                     ui.text_colored(palette::PENDING, label);
+                } else if !error.is_empty() {
+                    status(ui, error);
                 } else {
                     status(ui, &model.controls.misc_notice);
-                    if error != model.controls.misc_notice {
-                        status(ui, error);
-                    }
                 }
                 let _disabled = ui.begin_disabled(loading.is_some());
                 self.misc(ui, model, loading.is_some())

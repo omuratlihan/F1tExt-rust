@@ -37,7 +37,7 @@ fn a_full_foreground_queue_is_visible_and_never_sets_a_loading_flag() {
     let mut view = View::default();
     let mut error = String::new();
     let mut loading = None;
-    assert!(requests.try_load_report(model.generation, 42));
+    assert_eq!(requests.try_load_report(&model, 42), Ok(true));
     for job in [
         Job::Rank,
         Job::Mastery,
@@ -50,6 +50,119 @@ fn a_full_foreground_queue_is_visible_and_never_sets_a_loading_flag() {
         assert!(view.submit(&requests, &model, job, &mut loading, &mut error));
         assert_eq!(error, "Request not queued");
         assert!(loading.is_none());
+    }
+}
+
+#[test]
+fn worker_loss_clears_background_availability_with_no_silent_resubmission() {
+    for in_flight in [true, false] {
+        let mut view = View::default();
+        let (requests, inbox) = crate::stats::worker::channel(Default::default());
+        drop(inbox);
+        view.counter_pickable_pending = in_flight;
+        view.counter_pickable_needed = !in_flight;
+        if in_flight {
+            view.stop_availability("Stats worker unavailable");
+        } else {
+            assert!(view.submit(
+                &requests,
+                &crate::fixture(),
+                Job::CounterPickable(Some(42), 1, 1),
+                &mut None,
+                &mut String::new()
+            ));
+        }
+        assert!(!view.counter_pickable_pending && !view.counter_pickable_needed);
+        assert_eq!(view.counter_availability_error, "Stats worker unavailable");
+    }
+}
+
+#[test]
+fn automatic_build_refresh_waits_for_a_player_then_runs_once() {
+    with_context(|ctx| {
+        let mut view = View::default();
+        view.prepare_preview();
+        view.prefs.builds_open = true;
+        let mut model = Model {
+            connected: true,
+            ..Model::default()
+        };
+        let mut requests = 0;
+        for identified in [false, true] {
+            if identified {
+                model.player = crate::fixture().player;
+            }
+            for _ in 0..6 {
+                let job = view.draw(ctx.frame(), &model, None, "", Some(Tab::Game), None);
+                ctx.render();
+                if let Some(job) = job {
+                    assert!(matches!(job, Job::Builds(crate::builds::Action::Refresh)));
+                    requests += 1;
+                }
+            }
+            assert_eq!(requests, usize::from(identified));
+        }
+    });
+}
+
+#[test]
+fn pending_launch_and_unidentified_account_disable_confirmation_controls() {
+    for launching in [true, false] {
+        with_context(|ctx| {
+            let mut view = View::default();
+            view.prepare_preview();
+            let mut model = Model {
+                connected: !launching,
+                ..Model::default()
+            };
+            let tab = if launching { Tab::Launch } else { Tab::Tools };
+            let draw = |ctx: &mut Context, view: &mut View, model: &Model, busy: bool| {
+                let job = view.draw(
+                    ctx.frame(),
+                    model,
+                    busy.then_some("Waiting for client..."),
+                    "",
+                    Some(tab),
+                    None,
+                );
+                ctx.render();
+                assert!(job.is_none());
+            };
+            for _ in 0..5 {
+                draw(ctx, &mut view, &model, launching);
+            }
+            // Target only confirmation buttons. Neither operation is dispatched.
+            for allowed in [false, true] {
+                if allowed && !launching {
+                    model.player = crate::fixture().player;
+                }
+                let busy = launching && !allowed;
+                let point = if launching {
+                    // The embedded test font wraps the introductory sentence.
+                    [45., if busy { 362. } else { 341. }]
+                } else {
+                    [40., 359.]
+                };
+                ctx.io_mut().add_mouse_pos_event(point);
+                for down in [false, true, false, false] {
+                    ctx.io_mut().add_mouse_button_event(MouseButton::Left, down);
+                    draw(ctx, &mut view, &model, busy);
+                }
+                if launching {
+                    // SAFETY: the private context is current, and AnyPopupId
+                    // checks the popup stack without consulting a window ID.
+                    let open = unsafe {
+                        imgui::sys::igIsPopupOpen(
+                            c"".as_ptr(),
+                            imgui::sys::ImGuiPopupFlags_AnyPopupId as i32,
+                        )
+                    };
+                    assert_eq!(open, allowed);
+                } else {
+                    assert_eq!(view.misc_pending.is_some(), allowed);
+                }
+            }
+        });
     }
 }
 
@@ -273,6 +386,44 @@ fn ctrl_shortcuts_follow_the_visible_tabs_and_ignore_shift() {
         ctx.io_mut().add_key_event(Key::Alpha4, true);
         draw(ctx, &mut view);
         assert!(!view.misc_visible);
+    });
+}
+
+#[test]
+fn leaving_a_draft_requires_confirmation_that_expires_on_escape_or_game_change() {
+    with_context(|ctx| {
+        let mut view = View::default();
+        let mut model = crate::fixture();
+        view.prepare_preview();
+        crate::preview::draft(&mut model, &mut view);
+        let draw = |ctx: &mut Context, view: &mut View, model: &Model| {
+            let job = view.draw(ctx.frame(), model, None, "", Some(Tab::Game), None);
+            ctx.render();
+            assert!(
+                job.is_none(),
+                "opening or cancelling a dialog must not send any job"
+            );
+        };
+        for _ in 0..5 {
+            draw(ctx, &mut view, &model);
+        }
+        for escape in [true, false] {
+            ctx.io_mut().add_mouse_pos_event([161., 85.]);
+            for down in [false, true, false, false, false] {
+                ctx.io_mut().add_mouse_button_event(MouseButton::Left, down);
+                draw(ctx, &mut view, &model);
+            }
+            assert!(view.dodge_pending.is_some());
+            if escape {
+                ctx.io_mut().add_key_event(Key::Escape, true);
+            } else {
+                model.draft.game = Some(43);
+            }
+            draw(ctx, &mut view, &model);
+            assert!(view.dodge_pending.is_none());
+            ctx.io_mut().add_key_event(Key::Escape, false);
+            draw(ctx, &mut view, &model);
+        }
     });
 }
 

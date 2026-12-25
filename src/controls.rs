@@ -186,17 +186,17 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
         panel.notice.clear();
     }
     let profile_notice = match &action {
-        Action::Status(_) => Some("Status updated"),
-        Action::Availability(_) => Some("Availability updated"),
-        Action::ProfileIcon(_) => Some("Profile icon updated"),
-        Action::ChatIcon(_) => Some("Chat icon updated"),
-        Action::MasteryScore(_) => Some("Mastery updated"),
-        Action::RankDisplay(Some(_)) => Some("Rank updated"),
-        Action::RankDisplay(None) => Some("Rank cleared"),
-        Action::Banner => Some("Banner set to invisible"),
-        Action::Badges(_) => Some("Challenge badges updated"),
-        Action::ChallengePoints(_) => Some("Challenge points updated"),
-        Action::ChallengeRank(_) => Some("Challenge rank updated"),
+        Action::Status(_) => Some("Status request acknowledged"),
+        Action::Availability(_) => Some("Presence request acknowledged"),
+        Action::ProfileIcon(_) => Some("Profile icon request acknowledged"),
+        Action::ChatIcon(_) => Some("Chat icon request acknowledged"),
+        Action::MasteryScore(_) => Some("Mastery display request acknowledged"),
+        Action::RankDisplay(Some(_)) => Some("Rank display request acknowledged"),
+        Action::RankDisplay(None) => Some("Clear rank request acknowledged"),
+        Action::Banner => Some("Hide banner request acknowledged"),
+        Action::Badges(_) => Some("Badge request acknowledged"),
+        Action::ChallengePoints(_) => Some("Challenge points request acknowledged"),
+        Action::ChallengeRank(_) => Some("Challenge rank request acknowledged"),
         _ => None,
     };
     let (method, endpoint, body) = match action {
@@ -276,9 +276,9 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
             };
             riot.request(riot.generation, Method::POST, path, body.as_ref())?;
             panel.notice = if resume {
-                "Chat reconnected"
+                "Chat reconnect request acknowledged"
             } else {
-                "Chat disconnected"
+                "Chat disconnect request acknowledged"
             }
             .into();
             return Ok(());
@@ -407,8 +407,8 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
                 .flat_map(|group| &group.skins)
                 .find(|(id, _)| *id == value)
                 .map_or_else(
-                    || "Background updated".into(),
-                    |(_, name)| format!("Background set to {name}"),
+                    || "Background request acknowledged".into(),
+                    |(_, name)| format!("Background request acknowledged for {name}"),
                 );
             return Ok(());
         }
@@ -434,7 +434,7 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
                 Some(&json!({"HUD":{"MinimapScale":value}})),
             )?;
             panel.minimap = Some(value);
-            panel.notice = "Minimap scale updated".into();
+            panel.notice = "Minimap scale request acknowledged".into();
             panel.misc_notice.clone_from(&panel.notice);
             panel.misc_details.clone_from(&panel.notice);
             return Ok(());
@@ -501,7 +501,7 @@ pub fn run(lcu: &mut Lcu, generation: u64, panel: &mut Panel, action: Action) ->
     response?;
     panel.notice = misc_notice
         .or(profile_notice)
-        .unwrap_or("Client accepted the change")
+        .unwrap_or("Request acknowledged by the client")
         .into();
     Ok(())
 }

@@ -54,9 +54,8 @@ impl Event {
                 true
             }
             Self::Stopped => {
-                if !state.lost_worker() {
-                    return false;
-                }
+                // The worker may have owned only a background read.
+                state.lost_worker();
                 *loading = None;
                 true
             }
@@ -65,9 +64,9 @@ impl Event {
                     || next.connected != current.connected
                     || next.player.puuid != current.player.puuid
                 {
-                    if state.pending() {
-                        *loading = None;
-                    }
+                    // A discarded foreground command has no completion to
+                    // release the old account's busy indicator.
+                    *loading = None;
                     *state = State::default();
                 } else if state.pending() {
                     return false;
@@ -108,7 +107,9 @@ impl Event {
 }
 
 enum Work {
+    #[cfg(test)]
     Job(u64, Job),
+    Foreground(u64, String, Job),
     MatchRead(Arc<Request>),
 }
 
@@ -126,12 +127,33 @@ pub struct Requests {
 }
 
 impl Requests {
+    #[cfg(test)]
     fn try_submit(&self, generation: u64, job: Job) -> bool {
         self.jobs.try_send(Work::Job(generation, job)).is_ok()
     }
 
-    pub fn try_load_report(&self, generation: u64, game: u64) -> bool {
-        self.try_submit(generation, Job::Reports(reports::Action::Load(game)))
+    pub fn try_load_report(&self, model: &Model, game: u64) -> Result<bool, &'static str> {
+        let read = Job::Reports(reports::Action::Load(game));
+        self.try_enqueue(model, read)
+    }
+
+    // Only temporary queue pressure is retryable. A disconnected sender is terminal.
+    fn try_enqueue(&self, model: &Model, job: Job) -> Result<bool, &'static str> {
+        if self.closing.load(Ordering::Relaxed) {
+            return Err("Application closing");
+        }
+        if !job.allowed_for(model) {
+            return Err("Waiting for the connected player");
+        }
+        match self.jobs.try_send(Work::Foreground(
+            model.generation,
+            model.player.puuid.clone(),
+            job,
+        )) {
+            Ok(()) => Ok(true),
+            Err(mpsc::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err("Stats worker unavailable"),
+        }
     }
 
     pub fn submit(&self, model: &Model, state: &mut State, job: Job) -> Result<(), &'static str> {
@@ -140,7 +162,7 @@ impl Requests {
             Job::Detail(id) => Some(id),
             _ => {
                 return self
-                    .try_submit(model.generation, job)
+                    .try_enqueue(model, job)?
                     .then_some(())
                     .ok_or("Request not queued");
             }
@@ -281,7 +303,15 @@ impl Inbox {
                 Ok(work) => {
                     let generation = stats.model.generation;
                     let (job, read) = match work {
+                        #[cfg(test)]
                         Work::Job(g, job) if generation == g => (job, None),
+                        Work::Foreground(g, owner, job)
+                            if generation == g
+                                && owner == stats.model.player.puuid
+                                && job.allowed_for(&stats.model) =>
+                        {
+                            (job, None)
+                        }
                         Work::MatchRead(request) if request.current(&stats.model) => {
                             (request.job(), Some(request))
                         }

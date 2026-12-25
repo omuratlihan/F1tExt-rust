@@ -135,6 +135,12 @@ pub struct Model {
     pub inspected: Option<(Person, Vec<String>)>,
 }
 
+impl Model {
+    pub fn identified(&self) -> bool {
+        self.connected && !self.player.puuid.trim().is_empty()
+    }
+}
+
 pub enum Job {
     Reports(crate::reports::Action),
     CounterPickable(Option<u64>, u64, u64),
@@ -165,6 +171,15 @@ pub enum Social {
     Block,
 }
 impl Job {
+    pub fn allowed_for(&self, model: &Model) -> bool {
+        use crate::controls::Action;
+        model.identified()
+            || matches!(
+                self,
+                Self::Control(Action::LaunchLegacy | Action::Cleanup(_))
+            )
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Reports(_) => "Updating report review...",
@@ -626,6 +641,11 @@ impl Service {
         let g = self.model.generation;
         let player = person(&lcu.get(g, "/lol-summoner/v1/current-summoner")?);
         if self.model.player.puuid != player.puuid {
+            self.model.builds = Default::default();
+            self.model.controls = Default::default();
+            self.model.game = Default::default();
+            self.model.reports = Default::default();
+            self.model.draft = Default::default();
             self.clear_history();
             self.detail_ranks.clear();
             self.model.ranks.clear();
@@ -768,6 +788,12 @@ impl Service {
     }
     pub fn run(&mut self, lcu: &mut Lcu, job: Job) -> Result<()> {
         let g = self.model.generation;
+        if matches!(
+            job,
+            Job::Draft(_) | Job::Scout | Job::MultiSearch(_) | Job::Game(_)
+        ) {
+            self.model.game.notice.clear();
+        }
         match job {
             Job::Reports(action) => {
                 self.load_champions(lcu);
@@ -838,20 +864,20 @@ impl Service {
                         (
                             "/lol-lobby/v2/lobby/invitations",
                             json!([invite]),
-                            "Invite sent",
+                            "Invitation request acknowledged",
                         )
                     }
                     Social::Block if id > 0 => (
                         "/lol-chat/v1/blocked-players",
                         json!({"summonerId":id}),
-                        "Player blocked",
+                        "Block request acknowledged",
                     ),
                     Social::Friend => {
                         let (name, tag) = p.name.rsplit_once('#').ok_or("Riot ID unavailable")?;
                         (
                             "/lol-chat/v2/friend-requests",
                             json!({"gameName":name,"tagLine":tag}),
-                            "Friend request sent",
+                            "Friend request acknowledged",
                         )
                     }
                     _ => return Err("Summoner ID unavailable".into()),
@@ -932,7 +958,7 @@ impl Service {
                         lcu.request(g, method, path, body)
                     },
                 )?;
-                self.model.game.notice = "Bot added".into();
+                self.model.game.notice = "Add bot request acknowledged".into();
             }
             Job::History => {
                 self.clear_history();

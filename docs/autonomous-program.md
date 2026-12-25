@@ -12,7 +12,7 @@ at `57a1d98503780daa51474c46947070552bfe58d2` remains on
 | Increment | Acceptance | State and owner |
 | --- | --- | --- |
 | A. Recovery and isolation | Baseline tests, protected fixtures and a shared lease | Implemented, native acceptance deferred |
-| B–D. Interface and reliability | Real views at minimum size, deterministic state tests and two read-only reviews | Navigation, Stats and Settings reviewed. Game and other tabs next |
+| B–D. Interface and reliability | Real views at minimum size, deterministic state tests and two read-only reviews | All views reviewed. Engineering to verify the final render matrix and private build inputs |
 | E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | Engineering and reviewer, pending |
 | Release | Verified private bundle, licensing, real-client policy and compatibility evidence | Owner and release reviewer, blocked |
 
@@ -119,3 +119,35 @@ context and a synthetic bot service. This does not qualify native interaction.
 Development `cargo test --locked --offline` exited 0 with 188 tests, including all
 172 baseline names. `cargo clippy --all-targets --locked --offline -- -D warnings`
 exited 0. Retain the independent full Core and reserved Desktop gates.
+Checkpoint `d9eb3bd8120f62d73f6921c592e886f881a7b171`, tree
+`67dc72db03a42020fef42cf213484263e0878153`.
+
+### C. Game, account and client controls
+
+Started from B. `ui/play.rs` groups the lobby, Draft and postgame panels and
+selects the relevant one on a phase change. Builds and runes remain available
+in each. `ui/account.rs` separates a typed query from its previous result.
+`ui/tools.rs` requires a chosen friend folder and identifies missing clients.
+Legacy launch, account, deletion and Dodge confirmations default to Cancel.
+Client acknowledgements, verified state and uncertain outcomes are distinct.
+The bot service test now expects “Add bot request acknowledged” on HTTP success
+because the POST supplies no independent roster readback. Its request count,
+timeout assertions and the separate Desktop fixture contract are unchanged.
+
+The reviewers found empty-owner and stale draft confirmations, pending launches,
+refund account identity, ambiguous deletes, a stopped worker and a misleading
+empty roster. Both rechecked the repairs. Every account-bound foreground command now checks
+its owner again at dispatch. A lost or denied Dodge result stops further writes.
+The legacy fallback still supports missing routes and a revalidated, still-open
+room after acknowledgement. Bulk deletes retain uncertain outcomes. The store
+must return the login account ID, which differs from a summoner ID. Missing
+ownership or purchase metadata blocks the refund. Live compatibility remains
+unverified. No automatic gameplay feature, repeat count or timer was added.
+
+OFFSCREEN/SYNTHETIC development checks included DX11 at 765 × 500 and OpenGL
+at 1148 × 750 (simulated 150%). Inspected the affected pages, including
+the corrected empty roster and report modal. UNIT-ONLY tests send events to
+an isolated ImGui context. No client, desktop or OS input was used. Development
+`cargo test --locked --offline` exited 0 with 206 tests including all 172
+baseline names. Strict all-target Clippy exited 0. Refresh and verify the
+sealed build before making packaging or performance claims.

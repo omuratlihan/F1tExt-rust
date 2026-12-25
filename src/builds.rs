@@ -20,6 +20,17 @@ pub enum Action {
     DeleteImported(HashSet<String>, HashSet<u64>),
 }
 
+impl Action {
+    pub fn deletion_counts(&self) -> (usize, usize) {
+        match self {
+            Self::DeleteSets(sets) => (sets.len(), 0),
+            Self::DeleteRunes(runes) => (0, runes.len()),
+            Self::DeleteImported(sets, runes) => (sets.len(), runes.len()),
+            Self::Refresh => (0, 0),
+        }
+    }
+}
+
 pub fn imported_set(id: &str) -> bool {
     id.starts_with("F1tExt-")
 }
@@ -63,7 +74,7 @@ fn allowed_pages(data: &Value) -> Result<impl Iterator<Item = (u64, &str)>> {
             let id = p["id"]
                 .as_u64()
                 .or_else(|| p["id"].as_str()?.parse().ok())?;
-            Some((id, p["name"].as_str().unwrap_or("-")))
+            (id > 0).then(|| (id, p["name"].as_str().unwrap_or("-")))
         }))
 }
 pub fn run(lcu: &mut Lcu, generation: u64, lists: &mut Lists, action: Action) -> Result<()> {
@@ -89,33 +100,57 @@ pub fn run(lcu: &mut Lcu, generation: u64, lists: &mut Lists, action: Action) ->
         if count > 0 {
             lcu.request(generation, Method::PUT, &path, Some(&data))?;
         }
-        notices.push(format!("Deleted {count} item sets"));
+        notices.push(if count == 0 {
+            "No matching item sets".into()
+        } else {
+            format!("Item-set removal acknowledged for {count} sets")
+        });
         lists.notice = notices.join(" | ");
     }
     if let Some(selected) = runes {
         let pages = lcu.get(generation, PAGES)?;
-        let (mut deleted, mut failed) = (0, 0);
-        for (id, _) in allowed_pages(&pages)?
+        let mut acknowledged = 0;
+        let mut attempted = HashSet::new();
+        let mut uncertain = None;
+        for (id, name) in allowed_pages(&pages)?
             .filter(|(id, name)| selected.contains(id) && (!imported || imported_rune(name)))
         {
-            if lcu
-                .request(generation, Method::DELETE, &format!("{PAGES}/{id}"), None)
-                .is_ok()
+            if !lists
+                .runes
+                .iter()
+                .any(|(original, label)| *original == id && label == name)
+                || !attempted.insert(id)
             {
-                deleted += 1;
-            } else {
-                failed += 1;
+                continue;
+            }
+            match lcu.request(generation, Method::DELETE, &format!("{PAGES}/{id}"), None) {
+                Ok(_) => acknowledged += 1,
+                Err(error) => {
+                    // Never repeat an uncertain delete or continue the batch
+                    // on a changed account or lost connection.
+                    uncertain = Some(error);
+                    break;
+                }
             }
         }
         notices.push(format!(
-            "Deleted {deleted} rune pages; {failed} failed (built-in pages kept)"
+            "Rune page removals acknowledged: {acknowledged}/{} requested. Built-in pages kept.",
+            selected.len()
         ));
+        if let Some(error) = uncertain {
+            notices.push(format!(
+                "Batch stopped. Removal unconfirmed. Check the client before retrying. {error}"
+            ));
+        } else if attempted.len() != selected.len() {
+            notices.push("Changed or unavailable pages were skipped.".into());
+        }
     }
     // Keep the action status even if a follow-up read fails.
     lists.notice = notices.join(" | ");
     let sets = lcu.get(generation, &path)?;
     let pages = lcu.get(generation, PAGES)?;
-    lists.sets = sets["itemSets"]
+    // Publish the refreshed lists together, never partially after a malformed reply.
+    let refreshed_sets = sets["itemSets"]
         .as_array()
         .ok_or("Invalid item-set collection")?
         .iter()
@@ -126,9 +161,11 @@ pub fn run(lcu: &mut Lcu, generation: u64, lists: &mut Lists, action: Action) ->
             ))
         })
         .collect();
-    lists.runes = allowed_pages(&pages)?
+    let refreshed_runes = allowed_pages(&pages)?
         .map(|(id, name)| (id, name.to_owned()))
         .collect();
+    lists.sets = refreshed_sets;
+    lists.runes = refreshed_runes;
     lists.builtin_runes = pages
         .as_array()
         .into_iter()
@@ -144,6 +181,51 @@ pub fn run(lcu: &mut Lcu, generation: u64, lists: &mut Lists, action: Action) ->
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn unknown_rune_removal_stops_the_batch_and_keeps_the_last_complete_lists() {
+        use crate::lcu::MockRequest;
+        let get = |endpoint, value| MockRequest {
+            method: Method::GET,
+            endpoint,
+            body: None,
+            result: Ok(value),
+        };
+        let mut lcu = Lcu::mocked([
+            get("/lol-login/v1/session", json!({"summonerId":7})),
+            get(
+                PAGES,
+                json!([
+                    {"id":1,"name":"Built in","isDeletable":false},
+                    {"id":2,"name":"Personal","isDeletable":true},
+                    {"id":2,"name":"Personal","isDeletable":true},
+                    {"id":3,"name":"Other","isDeletable":true}
+                ]),
+            ),
+            MockRequest {
+                method: Method::DELETE,
+                endpoint: "/lol-perks/v1/pages/2",
+                body: None,
+                result: Err("Client request timed out".into()),
+            },
+            get("/lol-item-sets/v1/item-sets/7/sets", json!({"itemSets":[]})),
+            get(PAGES, json!({})),
+        ]);
+        let mut lists = Lists {
+            account: 7,
+            sets: vec![("first".into(), "Set".into())],
+            runes: vec![(2, "Personal".into()), (3, "Other".into())],
+            ..Lists::default()
+        };
+        let job = Action::DeleteRunes(HashSet::from([2, 3]));
+        assert_eq!(
+            run(&mut lcu, 1, &mut lists, job).unwrap_err(),
+            "Invalid rune page list"
+        );
+        assert!(lists.notice.contains("acknowledged: 0/2") && lists.notice.contains("unconfirmed"));
+        assert_eq!((lists.sets.len(), lists.runes.len()), (1, 2));
+        lcu.assert_mock_complete();
+    }
+
     #[test]
     fn keeps_personal_sets_and_builtin_pages_when_not_selected() {
         let mut v = json!({"itemSets":[{"uid":"personal"},{"uid":"generated"}],"timestamp":19});
