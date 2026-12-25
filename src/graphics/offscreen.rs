@@ -80,7 +80,7 @@ impl Graphics<Surface> {
             (Surface(hwnd), RawWindowHandle::Win32(handle))
         };
         surface.check(size)?;
-        let (mut imgui, save) = prepare_context(cache);
+        let (mut imgui, save) = prepare_context(cache)?;
         // Do not silently substitute one renderer for another in test evidence.
         let renderer = if opengl {
             let raw = RawDisplayHandle::Windows(WindowsDisplayHandle::new());

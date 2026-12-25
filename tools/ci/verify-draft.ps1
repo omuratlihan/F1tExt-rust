@@ -107,12 +107,12 @@ function Assert-CiHelper([string]$file,[string]$expected) {
         throw 'Unreviewed CI helper'
     }
 }
-Assert-CiHelper "$PSScriptRoot/hosted.ps1" 'CF063CB343CC2FEA30880AB7157D0DBBA8933009895CD256AF117BE72F0F82DC'
+Assert-CiHelper "$PSScriptRoot/hosted.ps1" 'B421A3A3FDE568BF2CE1F9C321FB8227DB9134A4C4EB8A3BB6B171B03B546761'
 Assert-CiHelper "$PSScriptRoot/bootstrap.ps1" '5D477E244B3F6CC3AD2E6B117B82FBEA2AA4882292FF05F4F08DE566508F4DBA'
 Assert-CiHelper "$PSScriptRoot/prepare.ps1" 'A9AFBCA863BADA104BABD84E26DE7F96623814A28B5F26A391994569D2278958'
 Assert-CiHelper "$PSScriptRoot/diagnostics.ps1" '25B71527F367E1BB53DC75691AE07D3FC452B7DF2F680EA469E44B5C76978532'
-Assert-CiHelper "$repo/scripts/lib/core.ps1" '00E6EF2393FEF869C8F30053539E08A9DA54EE1DC0D12EAAB9C47EB1DA01FE5E'
-Assert-CiHelper "$repo/scripts/lib/toolchain.ps1" '461020CBC397A83488E3EB8B10A6DFE1A2BC5BFA2CFB8AEB792FEC2415E963EE'
+Assert-CiHelper "$repo/scripts/lib/core.ps1" 'C98D0570C056C8E86B570749304FA902E985C18817E6EDD377DEE9D5F92E98EF'
+Assert-CiHelper "$repo/scripts/lib/toolchain.ps1" '13AC670906820230F092E0725712169244FFD117DE586510D14E16306E0235B4'
 Assert-CiHelper "$repo/scripts/verify-local.ps1" '916DF83EA3DCBD6780C18059EDE66815EE7FDC1BB7E56B6FA31A66DFDD3F2FAA'
 
 # Parse referenced files without loading any application or build code.
@@ -120,8 +120,9 @@ $required = @{
     'lib/common' = 'New-OwnedDirectory','Get-Sha','Invoke-Attempt'
     'lib/toolchain' = 'Get-RustProfile','Get-NativeProfile','Get-WindowsProfile'
     'lib/core' = 'Invoke-Core'
+    'lib/offscreen' = 'Get-OffscreenPlan','Get-OffscreenArguments','Invoke-OffscreenMatrix'
 }
-foreach ($file in 'test-verification','verify-local','lib/common','lib/toolchain','lib/core',
+foreach ($file in 'test-verification','verify-local','verify-offscreen','lib/offscreen','lib/common','lib/toolchain','lib/core',
          'lib/desktop','lib/lease','lib/bundle','lib/captures','lib/interaction','lib/scenarios','lib/surfaces') {
     $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile("$repo/scripts/$file.ps1", [ref]$null, [ref]$errors)

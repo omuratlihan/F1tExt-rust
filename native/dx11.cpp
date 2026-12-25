@@ -3,10 +3,20 @@
 #include <wrl/client.h>
 #include <memory>
 #include <new>
+#include <stdlib.h>
 #include "imgui.h"
 #include "imgui/imgui_impl_dx11.h"
 
 using Microsoft::WRL::ComPtr;
+
+// Process-local diagnostic policy for synthetic renderers. Assertions still
+// terminate the process. A failure must never prompt on the shared desktop.
+extern "C" int f1t_fixture_errors_to_stderr() {
+    SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+                 SEM_NOOPENFILEERRORBOX);
+    _set_abort_behavior(0, _CALL_REPORTFAULT);
+    return _set_error_mode(_OUT_TO_STDERR) == -1 ? 0 : 1;
+}
 
 struct Dx11 {
     ComPtr<ID3D11Device> device;

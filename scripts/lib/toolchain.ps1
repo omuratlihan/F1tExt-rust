@@ -257,20 +257,51 @@ function Assert-BuildEnvironment {
     }
 }
 
+function Get-CargoRoot {
+    $cargo=if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+    if (![IO.Path]::IsPathFullyQualified($cargo)) { throw 'Cargo home must be absolute' }
+    [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($cargo))
+}
+
+function Get-PrivateBuildFlags([string]$buildTarget) {
+    # Encoded flags take precedence over .cargo/config.toml. Retain its required static CRT.
+    # rustc matches literal separators and uses the last matching prefix.
+    $flags=@('-C','target-feature=+crt-static','-C','link-arg=/PDBALTPATH:%_PDB%')
+    $cargo=Get-CargoRoot
+    foreach ($map in @(
+        @($env:USERPROFILE,'/profile'),
+        @($cargo,'/cargo'),
+        @($Repo,'/src'),
+        @($buildTarget,'/build')
+    )) {
+        if (![IO.Path]::IsPathFullyQualified($map[0]) -or $map[0] -match '[\x00-\x1f]') {
+            throw 'Unsafe source path in compiler mapping'
+        }
+        foreach ($prefix in $map[0],$map[0].Replace('\','/')) {
+            $flags += "--remap-path-prefix=$prefix=$($map[1])"
+        }
+    }
+    $flags -join [char]31
+}
+
 function Get-BuildEnvironment($rust,$native,[string]$buildTarget) {
     Assert-BuildEnvironment
     $vc = $native.tools
     $sdk = $native.sdk
     $ver = $native.version
     $bin = $native.bin
-    @{
+    $build = @{
         RUSTUP_AUTO_INSTALL='0'; RUSTUP_TOOLCHAIN=$rust.toolchain; RUSTC="$($rust.bin)\rustc.exe"
         PATH="$($rust.bin);$bin;$sdk\bin\$ver\x64;$env:PATH"
-        INCLUDE="$vc\include;$sdk\Include\$ver\ucrt;$sdk\Include\$ver\shared;$sdk\Include\$ver\um;$sdk\Include\$ver\winrt"
+        INCLUDE="$Repo\native\verification;$vc\include;$sdk\Include\$ver\ucrt;$sdk\Include\$ver\shared;$sdk\Include\$ver\um;$sdk\Include\$ver\winrt"
         LIB="$vc\lib\x64;$sdk\Lib\$ver\ucrt\x64;$sdk\Lib\$ver\um\x64"
         CC_x86_64_pc_windows_msvc="$bin\cl.exe"; CXX_x86_64_pc_windows_msvc="$bin\cl.exe"
         AR_x86_64_pc_windows_msvc="$bin\lib.exe"; CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$bin\link.exe"
         VCPKGRS_TRIPLET='x64-windows-static'; CARGO_NET_OFFLINE='true'; CARGO_TARGET_DIR=$buildTarget
         CARGO_BUILD_BUILD_DIR=$buildTarget; CARGO_TERM_COLOR='never'; CARGO_BUILD_TARGET=$Target
+        CARGO_ENCODED_RUSTFLAGS=Get-PrivateBuildFlags $buildTarget
+        CXXFLAGS_x86_64_pc_windows_msvc='/FIf1text-assert.h'
     }
+    if ($native.profile -eq 'local') { $build.CARGO_BUILD_JOBS='3' }
+    $build
 }

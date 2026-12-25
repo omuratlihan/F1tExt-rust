@@ -6,6 +6,7 @@ param()
 . "$PSScriptRoot/lib/core.ps1"
 . "$PSScriptRoot/lib/desktop.ps1"
 . "$PSScriptRoot/lib/bundle.ps1"
+. "$PSScriptRoot/lib/offscreen.ps1"
 
 function Confirm-Control([string]$label,[bool]$ok) {
     if (!$ok) { throw "Control failed $label" }
@@ -69,6 +70,87 @@ if ($mode -eq 'hang') { Start-Sleep -Seconds 60 }
         if (!$other.HasExited) { $other.Kill(); if (!$other.WaitForExit(4000)) { throw 'sentinel cleanup' } }
         $other.Dispose()
     }
+}
+
+function Test-OffscreenContract {
+    $cases=@(Get-OffscreenPlan)
+    $names=@($cases|ForEach-Object {$_.name})
+    Confirm-Control '68 unique synthetic cases' ($cases.Count -eq 68 -and ($names | Sort-Object -Unique).Count -eq 68)
+    foreach ($backend in 'dx','gl') {
+        $valid=$true
+        foreach ($case in $cases) {
+            $options=@(Get-OffscreenArguments $case $backend)
+            if (($options -join ' ') -cnotmatch ('^--capture-(?:layout|history|waiting|loading|empty|failed|detail-failed|detail|launch|settings|privacy|save-error|game|draft|postgame|report|builds|players|player-result|profile|tools|automation (?:ack|confirmed|reject|unknown|stale|instant|late|ban|chat|honor-lost|lobby-lost)) '+
+                'frame\.ppm --dpi=(?:100|125|150|200)(?: --minimum)?(?: --measure)?(?: --opengl)?$') -or
+                ($backend -ceq 'gl') -ne ('--opengl' -cin $options) -or
+                ($case.measure -and ($case.page -cne 'layout' -or $case.minimum))) { $valid=$false }
+        }
+        Confirm-Control "fixed capture-only arguments $backend" $valid
+    }
+    foreach ($scale in 100,125,150,200) {
+        Confirm-Control "minimum layout $scale" (@($cases|Where-Object { $_.minimum -and $_.dpi -eq $scale }).Count -eq 7)
+    }
+    $sample="$ev/sample.txt"
+    $example='Synthetic samples ready_us=400 startup_cpu_us=80 submissions=120 submit_us=40 redraw_cpu_us=20 working_before=200 working_after=300 peak=500'
+    [IO.File]::WriteAllText($sample,$example)
+    $reading=Read-RenderSample $sample
+    Confirm-Control 'measured working set and CPU' ($reading.peak -eq 500 -and $reading.redrawCpuUs -eq 20 -and $reading.readyUs -eq 400)
+    [IO.File]::WriteAllText($sample,$example.Replace('peak=500','peak=250'))
+    Confirm-Refusal 'invalid peak memory' { Read-RenderSample $sample } 'Inconsistent process sample'
+    [IO.File]::WriteAllText($sample,($example+[char]10+$example))
+    Confirm-Refusal 'duplicate measurements' { Read-RenderSample $sample } 'Missing or malformed'
+    $blank=New-OwnedDirectory "$ev/solid"
+    [IO.File]::WriteAllLines("$blank/stdout.log",@('Renderer: OpenGL','Font atlas: built',
+        'OFFSCREEN/SYNTHETIC scale=1 elapsed_ms=1','Saved synthetic layout at 765x560'),$Utf8)
+    [IO.File]::WriteAllText("$blank/stderr.log",'')
+    $frame=[IO.File]::Open("$blank/frame.ppm",'CreateNew')
+    try {
+        $frame.Write($Utf8.GetBytes("P6`n765 560`n255`n"))
+        $frame.Write([byte[]]::new(765*560*3))
+    } finally { $frame.Dispose() }
+    Confirm-Refusal 'reject uniform PPM despite successful trace' { Assert-Capture $blank OpenGL built } 'Uniform capture'
+}
+
+function Test-PrivatePaths {
+    $flags=(Get-PrivateBuildFlags "$Repo\target\sample") -split [char]31
+    Confirm-Control 'static runtime and private PDB location' (
+        'target-feature=+crt-static' -cin $flags -and 'link-arg=/PDBALTPATH:%_PDB%' -cin $flags)
+    Confirm-Control 'build source mapping preserves spaces' (
+        "--remap-path-prefix=$Repo=/src" -cin $flags -and "--remap-path-prefix=$Repo\target\sample=/build" -cin $flags)
+    $private=[Text.Encoding]::Unicode.GetBytes("$env:USERPROFILE\synthetic")
+    Confirm-Refusal 'reject UTF-16 profile' { Assert-DistributionBytes $private } 'Private path'
+    Confirm-Refusal 'reject odd UTF-16 profile' { Assert-DistributionBytes ([byte[]](@(0)+$private)) } 'Private path'
+    Confirm-Refusal 'reject UTF-8 checkout' { Assert-DistributionBytes $Utf8.GetBytes($Repo) } 'Private path'
+    Confirm-Refusal 'reject synthetic token' {
+        Assert-DistributionBytes $Utf8.GetBytes(('gh'+'p_'+('x'*36)))
+    } 'Potential credential'
+    Confirm-Refusal 'case independent credential on localized Windows' {
+        Assert-DistributionBytes $Utf8.GetBytes(('AUTHORIZATION: BASIC '+('x'*24)))
+    } 'Potential credential'
+    Confirm-Refusal 'require assertion marker in EXE' { Assert-DistributionBytes ([byte[]](77,90)) -Executable } 'assertion marker'
+    Assert-DistributionBytes ([Text.Encoding]::Unicode.GetBytes("Dear ImGui")) -Executable
+    Confirm-Control 'public component marker' $true
+    $originalCargo=$env:CARGO_HOME
+    try {
+        $env:CARGO_HOME='X:\synthetic caches\cargo\'
+        $target="$Repo\target\sample"
+        $mappings=@((Get-PrivateBuildFlags $target) -split [char]31 -clike '--remap-path-prefix=*')
+        $sample='"'+($mappings -join '" "')+'"'
+        Assert-SourceMappings $sample $target
+        Confirm-Control 'verify full mapping order' ($mappings.Count -eq 8)
+        Confirm-Refusal 'missing custom cargo mapping' {
+            Assert-SourceMappings $sample.Replace($mappings[2],'') $target
+        } 'source path mappings'
+        Confirm-Refusal 'duplicate prefix overrides mapping' {
+            Assert-SourceMappings $sample.Replace($mappings[2],$mappings[3]) $target
+        } 'source path mappings'
+        Confirm-Refusal 'reject custom cargo root' {
+            Assert-DistributionBytes $Utf8.GetBytes('X:\synthetic caches\cargo\registry')
+        } 'Private path'
+        Confirm-Refusal 'reject custom cargo slash root' {
+            Assert-DistributionBytes ([Text.Encoding]::Unicode.GetBytes('x:/synthetic caches/cargo/registry'))
+        } 'Private path'
+    } finally { $env:CARGO_HOME=$originalCargo }
 }
 
 function Test-Qualification {
@@ -173,6 +255,17 @@ function Test-DesktopLease {
 }
 
 function Test-Archive {
+    Confirm-Refusal 'reject private path in packed instructions' {
+        Write-Candidate "$ev/unsafe.zip" @{'READ-ME.txt'=$Utf8.GetBytes($Repo.Replace('\','/'))}
+    } 'Private path'
+    Confirm-Refusal 'reject credential in packed provenance' {
+        Write-Candidate "$ev/unsafe.zip" @{'provenance.json'=$Utf8.GetBytes(('gh'+'p_'+('x'*36)))}
+    } 'Potential credential'
+    Confirm-Refusal 'reject escaped path in nested JSON' {
+        $json=Get-Json @{Keys=@('unrelated');items=@(@{checkout='X:\Users\synthetic\project'})}
+        Write-Candidate "$ev/unsafe.zip" @{'provenance.json'=$Utf8.GetBytes($json)}
+    } 'Private path'
+    if (Test-Path -LiteralPath "$ev/unsafe.zip") {throw 'Created unsafe archive'}
     $files=[ordered]@{'f1t-rust.exe'=$Utf8.GetBytes('stub');'inventory.json'=$Utf8.GetBytes('{}')}
     $zip="$ev/fixture.zip"
     Write-Candidate $zip $files
@@ -220,6 +313,8 @@ $null=Invoke-Attempt tooling 'Controlled negative suite' {
     $run.controls=[Collections.Generic.List[string]]::new()
     $run.source=Get-Source
     Test-NativeRunner
+    Test-PrivatePaths
+    Test-OffscreenContract
     Test-Qualification
     Test-DesktopLease
     Test-Archive

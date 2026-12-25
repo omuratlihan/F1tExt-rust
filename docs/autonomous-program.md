@@ -151,3 +151,36 @@ an isolated ImGui context. No client, desktop or OS input was used. Development
 `cargo test --locked --offline` exited 0 with 206 tests including all 172
 baseline names. Strict all-target Clippy exited 0. Refresh and verify the
 sealed build before making packaging or performance claims.
+Checkpoint `1c28306f2ac354f473adfa09b8f1f7fa96446262`, tree
+`f669170c002ce038c01acea2e01f701e0b740bb7`.
+
+### D. DPI, reliability and build privacy
+
+Started from C. The 200% fixture showed soft text. Render common Latin
+glyphs at twice the density in the existing atlas and keep the rest at their
+original resolution. Verify metrics across a cache round trip, reject corrupt
+data and never truncate a pre-existing temporary file. On this Windows image
+the code point sets matched exactly, with 52,514 distinct glyphs each.
+The cache grew from 11,791,764 to 11,853,204 bytes. Thirteen DX11 and OpenGL
+OFFSCREEN/SYNTHETIC pairs at 765 × 560 matched byte for byte. The inspected
+Stats frame now has PPM SHA-256
+`6FC8FA1451068FDAB76A7AE89BC3AAA8ACEDFFBEF36B6B9356EDCA8DCF370146`.
+The independent desktop comparison remains required.
+
+The historical executable contained build paths. Core remaps the compiler
+roots, uses a filename for PDB references and preserves native assertions
+with a public component name. The old binary tripped the scan. A development
+release probe passed. Review prompted exact compiler mapping checks and
+independent rejection of solid frames, private package text and escaped JSON
+paths. Detection uses invariant casing on localized systems. Only a sealed
+Core run can establish the result for a particular candidate.
+
+Development `cargo test --locked --offline` exited 0 with 209 tests, 37 new
+since Phase 3B. Strict all-target Clippy exited 0 after fixing an initial
+test-only lint. The new `scripts/verify-offscreen.ps1` consumes a clean Core
+receipt. It checks two renderers at four simulated scales and records process
+samples. The synthetic timing excludes presentation and cannot measure human
+response, interactive idle or real monitor transitions. Keep those native
+checks pending until a dedicated guest or verified reservation is available.
+PowerShell tooling (74 controls), CI simulations (95 controls) and the
+pinned workflow validator exited 0. Neither set of controls dispatches CI.

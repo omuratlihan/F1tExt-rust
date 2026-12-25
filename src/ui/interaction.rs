@@ -279,7 +279,7 @@ fn compact_desktop_targets_match_bot_capture_and_patch_controls() {
     ctx.fonts()
         .flags
         .insert(imgui::FontAtlasFlags::NO_POWER_OF_TWO_HEIGHT);
-    crate::add_fonts(&mut ctx);
+    crate::font_cache::build(&mut ctx).unwrap();
     ctx.fonts().build_rgba32_texture();
 
     fn interact(ctx: &mut Context, point: Option<[f32; 2]>, mut draw: impl FnMut(&imgui::Ui)) {

@@ -7,7 +7,7 @@ function Read-TestSummary([string]$file) {
     [array]::Sort($names,[StringComparer]::Ordinal)
     $digest = Get-TextHash ($names -join '|')
     if ($suite.Count -ne 1 -or $names.Count -ne [int]$suite[0].Groups[1].Value -or
-        $digest -cne '288117655D5496FB38CC2F0F36B73C89E962EB564A0E81EA14EBA6E4EA7E4557') {
+        $digest -cne 'ABF38837B1FE515A6D4558D944F0D1D26233B539F46F882472AAB8068B663F96') {
         throw "Missing or different test inventory $file"
     }
     [ordered]@{passed=$names.Count; nameDigest=$digest}
@@ -33,11 +33,54 @@ function Assert-CompileTrace($commands,$native) {
     foreach ($suffix in 'include_imgui_master_freetype.cpp','native/dx11.cpp','native/imgui/imgui_impl_dx11.cpp') {
         $line = @($commands | Where-Object { $_.EndsWith('"' + $suffix + '"') })
         if ($line.Count -ne 1 -or !$line[0].Contains('"' + $native.bin + '\cl.exe"') -or
+            !$line[0].Contains('"/FIf1text-assert.h"') -or
             !$line[0].Contains('"-MT"') -or $line[0] -match '[" ](?:-|/)MD' -or
             ($suffix.StartsWith('include_') -and !$line[0].Contains("$($native.vcpkg.root)\installed\x64-windows-static\include"))) {
             throw "Unexpected C++ inputs $suffix"
         }
     }
+}
+
+function Assert-SourceMappings([string]$command,[string]$targetDir) {
+    # Cargo quotes complete arguments containing spaces. Require both path
+    # spellings for each root, in precedence order, with no extra overrides.
+    $expected=@((Get-PrivateBuildFlags $targetDir) -split [char]31 -clike '--remap-path-prefix=*')
+    $observed=@(foreach ($arg in [regex]::Matches($command,'(?:^|\s)("--remap-path-prefix=[^"]+"|--remap-path-prefix=[^\s"]+)(?=\s|$)')) {
+        $arg.Groups[1].Value.Trim('"')
+    })
+    if ($expected.Count -ne 8 -or $observed.Count -ne $expected.Count -or
+        [regex]::Matches($command,'--remap-path-prefix').Count -ne $expected.Count -or
+        ($observed -join [char]31) -cne ($expected -join [char]31)) {
+        throw 'Unexpected source path mappings'
+    }
+}
+
+function Assert-DistributionBytes([byte[]]$bytes,[switch]$Executable) {
+    # Read both alignments. A UTF-16 literal can follow an odd number of bytes.
+    # Report only the type of finding and never echo a path or matched value.
+    $hasAssertion=$false
+    if (!$bytes.Length) { throw 'Empty distribution entry' }
+    $roots=@($Repo,$env:USERPROFILE,(Get-CargoRoot))
+    if ($env:RUSTUP_HOME) { $roots+=$env:RUSTUP_HOME }
+    $private='(?i)([a-z]:[\\/](?:users|documents and settings|a|actions-runner|_work)[\\/]|\.local-artifacts[\\/]|[\\/]\.cargo[\\/]registry[\\/])'
+    $secret='(?:gh[pousr]_[a-zA-Z0-9]{30,}|github_pat_[a-zA-Z0-9_]{36,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|(?i:authorization:\s*(?:basic|bearer) )[a-zA-Z0-9+/=_.-]{16,})'
+    foreach ($alignment in -1,0,1) {
+        if ($alignment -eq -1) {
+            $text=[Text.Encoding]::UTF8.GetString($bytes)
+        } else {
+            $text=[Text.Encoding]::Unicode.GetString($bytes,$alignment,$bytes.Length-$alignment)
+            if ($text.Contains('Dear ImGui')) { $hasAssertion=$true }
+        }
+        if ([regex]::IsMatch($text,$private,'CultureInvariant')) { throw 'Private path in distribution entry' }
+        foreach ($root in $roots) {
+            if ($text.Contains($root.Replace('/','\'),[StringComparison]::OrdinalIgnoreCase) -or
+                $text.Contains($root.Replace('\','/'),[StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Private path in distribution entry'
+            }
+        }
+        if ([regex]::IsMatch($text,$secret,'CultureInvariant')) { throw 'Potential credential in distribution entry' }
+    }
+    if ($Executable -and !$hasAssertion) { throw 'Missing native assertion marker' }
 }
 
 function Get-BuildRecord([string]$path,$native,[string]$targetDir) {
@@ -65,12 +108,17 @@ function Get-BuildRecord([string]$path,$native,[string]$targetDir) {
     if ($exe -cne "$targetDir\$Target\release\f1t-rust.exe" -or
         [IO.Path]::GetFileName($exe) -cne 'f1t-rust.exe' -or $compile.Count -ne 1 -or
         !$compile[0].Contains("--target $Target ") -or !$compile[0].Contains("linker=$($native.bin)\link.exe") -or
+        !$compile[0].Contains('link-arg=/PDBALTPATH:%_PDB%') -or
         [regex]::Matches($compile[0],'linker=').Count -ne 1 -or $compile[0].Contains('-crt-static') -or
         !$compile[0].Contains('target-feature=+crt-static') -or $artifact.package_id -cnotmatch '#(?:f1t-rust@)?(\d+\.\d+\.\d+)$') {
         throw 'Unexpected executable, linker, CRT or version'
     }
+    $version=$Matches[1]
+    Assert-SourceMappings $compile[0] $targetDir
+    Assert-DistributionBytes ([IO.File]::ReadAllBytes($exe)) -Executable
     [ordered]@{
-        path=$exe; version=$Matches[1]; size=[IO.FileInfo]::new($exe).Length; sha256=Get-Sha $exe
+        path=$exe; version=$version; size=[IO.FileInfo]::new($exe).Length; sha256=Get-Sha $exe
+        distributionScan='PASS'; mappedPaths=$true
         nativeSearch=$search; libraries=@($imgui[0].linked_libs)+@($app[0].linked_libs)
         flags='+crt-static'; linker="$($native.bin)\link.exe"
     }

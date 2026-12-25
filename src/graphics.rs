@@ -20,6 +20,7 @@ use winit::{
 };
 
 unsafe extern "C" {
+    fn f1t_fixture_errors_to_stderr() -> i32;
     fn f1t_dx11_create(window: *mut c_void, out: *mut *mut c_void) -> i32;
     fn f1t_dx11_upload(dx: *mut c_void) -> i32;
     fn f1t_dx11_destroy(dx: *mut c_void);
@@ -27,6 +28,14 @@ unsafe extern "C" {
     fn f1t_dx11_draw(dx: *mut c_void);
     fn f1t_dx11_present(dx: *mut c_void) -> i32;
     fn f1t_dx11_read_rgb(dx: *mut c_void, output: *mut u8, width: u32, height: u32) -> i32;
+}
+
+pub fn fixture_errors_to_stderr() -> Result<(), &'static str> {
+    // SAFETY: this only changes diagnostics inside the fixture process.
+    if unsafe { f1t_fixture_errors_to_stderr() } == 0 {
+        return Err("Cannot disable interactive fixture errors");
+    }
+    Ok(())
 }
 
 struct Dx11(NonNull<c_void>);
@@ -146,7 +155,7 @@ impl Graphics {
         opengl: bool,
         font_cache: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        let (mut imgui, save) = prepare_context(font_cache);
+        let (mut imgui, save) = prepare_context(font_cache)?;
         if !opengl {
             let window = event_loop.create_window(attributes.clone())?;
             match Dx11::new(window.window_handle()?.as_raw()) {
@@ -192,7 +201,7 @@ impl Graphics {
     }
 }
 
-fn prepare_context(font_cache: bool) -> (imgui::Context, Option<Cache>) {
+fn prepare_context(font_cache: bool) -> Result<(imgui::Context, Option<Cache>), &'static str> {
     let mut imgui = imgui::Context::create();
     imgui.set_ini_filename(None);
     imgui
@@ -207,8 +216,8 @@ fn prepare_context(font_cache: bool) -> (imgui::Context, Option<Cache>) {
     let cache = font_cache.then(Cache::new).flatten();
     // Prepare exactly once, even if DX fails and GL takes over. Enumerating
     // an empty atlas in imgui 0.12 constructs a slice from a null ImVector.
-    let built = prepare_fonts(&mut imgui, cache.as_ref());
-    (imgui, cache.filter(|_| built))
+    let built = prepare_fonts(&mut imgui, cache.as_ref())?;
+    Ok((imgui, cache.filter(|_| built)))
 }
 
 impl<W> Graphics<W> {
@@ -236,26 +245,30 @@ impl<W> Graphics<W> {
     }
 }
 
-fn prepare_fonts(imgui: &mut imgui::Context, cache: Option<&Cache>) -> bool {
+fn prepare_fonts(imgui: &mut imgui::Context, cache: Option<&Cache>) -> Result<bool, &'static str> {
     if cache.and_then(|cache| cache.load(imgui)).is_some() {
         println!("Font atlas: cached");
-        return false;
+        return Ok(false);
     }
     println!("Font atlas: built");
-    crate::add_fonts(imgui);
-    true
+    crate::font_cache::build(imgui)?;
+    Ok(true)
 }
 
 // Dear ImGui has one active context per process, including parallel unit tests.
 #[cfg(test)]
-pub static TEST_CONTEXT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static TEST_CONTEXT: std::sync::LazyLock<std::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| {
+        fixture_errors_to_stderr().unwrap();
+        std::sync::Mutex::new(())
+    });
 
 #[test]
 fn fresh_font_atlas_can_be_prepared_without_enumerating_an_empty_vector() {
     let _guard = TEST_CONTEXT.lock().unwrap();
     let mut context = imgui::Context::create();
     context.set_ini_filename(None);
-    assert!(prepare_fonts(&mut context, None));
+    assert!(prepare_fonts(&mut context, None).unwrap());
     assert_eq!(context.fonts().fonts().len(), 1);
 }
 

@@ -1,4 +1,6 @@
 //! Fixed synthetic inputs. Capture never enters the interactive event loop.
+mod metrics;
+
 use crate::stats::worker::fixture::{History, seed_history};
 use crate::{
     automation, automation_fixture, champ_select, counter, counter_fixture, fixture, game,
@@ -35,6 +37,7 @@ struct Capture<'a> {
     cache: bool,
     scale: f32,
     minimum: bool,
+    measure: bool,
 }
 
 pub fn requested(args: &[String]) -> bool {
@@ -42,6 +45,7 @@ pub fn requested(args: &[String]) -> bool {
         let flag = arg.to_ascii_lowercase();
         (arg != "--capture-state-test" && flag.starts_with("--capture"))
             || flag.starts_with("--dpi")
+            || flag.starts_with("--measure")
             || flag == "--minimum"
     })
 }
@@ -50,6 +54,7 @@ fn parse(args: &[String]) -> Result<Capture<'_>, &'static str> {
     let mut gl = false;
     let mut cache = true;
     let mut minimum = false;
+    let mut measure = false;
     let mut scale = None;
     let mut rest = Vec::new();
     for arg in args {
@@ -57,6 +62,7 @@ fn parse(args: &[String]) -> Result<Capture<'_>, &'static str> {
             "--opengl" if !gl => gl = true,
             "--no-font-cache" if cache => cache = false,
             "--minimum" if !minimum => minimum = true,
+            "--measure" if !measure => measure = true,
             arg if arg.starts_with("--dpi=") && scale.is_none() => {
                 scale = Some(match arg {
                     "--dpi=100" => 1.,
@@ -94,6 +100,9 @@ fn parse(args: &[String]) -> Result<Capture<'_>, &'static str> {
         ["--capture-automation", case, path] => (Page::Automation(case), *path),
         _ => return Err("Use one synthetic capture switch and an output.ppm file"),
     };
+    if measure && page != Page::Stats {
+        return Err("Measurement requires the fixed Stats layout");
+    }
     if path.starts_with('-') || !path.ends_with(".ppm") {
         return Err("Expected a .ppm capture destination");
     }
@@ -103,6 +112,7 @@ fn parse(args: &[String]) -> Result<Capture<'_>, &'static str> {
         gl,
         cache: cache && !matches!(page, Page::Automation(_)),
         minimum,
+        measure,
         scale: scale.unwrap_or(1.),
     })
 }
@@ -265,6 +275,7 @@ fn seed(page: Page<'_>) -> Result<(Model, ui::View), String> {
 }
 
 pub fn render(args: &[String]) -> Result<(), Box<dyn Error>> {
+    graphics::fixture_errors_to_stderr()?;
     let started = Instant::now();
     let capture = parse(args)?;
     let (model, mut view) = seed(capture.page)?;
@@ -292,20 +303,27 @@ pub fn render(args: &[String]) -> Result<(), Box<dyn Error>> {
     imgui.io_mut().display_framebuffer_scale = [capture.scale; 2];
     let busy =
         (capture.page == Page::History(History::Loading)).then_some("Loading match history...");
-    for frame in 0..5 {
+    let mut draw = |first: bool| -> Result<(), String> {
         window.check(size)?;
         let ui = imgui.frame();
         if capture.page == Page::SaveError {
             ui::save_failure(
                 ui,
                 "The settings file is read-only. The original file is unchanged.",
-                frame == 0,
+                first,
             );
         } else {
             let _ = view.draw(ui, &model, busy, "", Some(tab), None);
         }
-        renderer.draw(imgui.render())?;
+        renderer.draw(imgui.render())
+    };
+    for frame in 0..5 {
+        draw(frame == 0)?;
     }
+    if capture.measure {
+        metrics::measure(started, || draw(false))?;
+    }
+    window.check(size)?;
     renderer.save_frame(size, capture.path)?;
     println!("Saved synthetic layout at {}x{}", size.width, size.height);
     println!(
@@ -326,6 +344,10 @@ fn capture_options_cannot_mix_with_interactive_or_live_modes() {
         "--smoke --capture-game frame.ppm",
         "--capture-automation ack frame.ppm --window-test idle",
         "--capture-draft frame.ppm --dpi=300",
+        "--measure",
+        "--measure --capture-draft frame.ppm",
+        "--measure --measure --capture-layout frame.ppm",
+        "--measure --smoke",
         "--capture-state-test off --capture-layout frame.ppm",
         "--CAPTURE-layout frame.ppm",
     ] {
@@ -344,6 +366,8 @@ fn capture_options_cannot_mix_with_interactive_or_live_modes() {
     let capture = parse(&options).unwrap();
     assert!(capture.gl && !capture.cache);
     assert_eq!(capture.scale, 1.25);
+    let run = ["--measure", "--capture-layout", "frame.ppm"].map(String::from);
+    assert!(parse(&run).unwrap().measure);
     assert_eq!(capture.page, Page::Stats);
     let automation = ["--capture-automation", "ack", "frame.ppm"].map(String::from);
     assert!(!parse(&automation).unwrap().cache);

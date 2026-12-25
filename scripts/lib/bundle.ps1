@@ -46,7 +46,30 @@ The accompanying license files do not constitute a redistribution clearance.
     $files
 }
 
+function Get-JsonStrings($value) {
+    if ($value -is [string]) { $value }
+    elseif ($value -is [Collections.IDictionary]) {
+        foreach ($key in $value.psbase.Keys) {
+            $key
+            Get-JsonStrings $value[$key]
+        }
+    } elseif ($value -is [array]) {
+        foreach ($item in $value) { Get-JsonStrings $item }
+    }
+}
+
+function Assert-DistributionEntry([string]$name,[byte[]]$bytes) {
+    Assert-DistributionBytes $bytes
+    if ($name.EndsWith('.json',[StringComparison]::OrdinalIgnoreCase)) {
+        # Scan keys and decoded string values too. JSON escapes path separators.
+        $data=ConvertFrom-Json -InputObject $Utf8.GetString($bytes) -AsHashtable -DateKind String -NoEnumerate
+        $strings=@(Get-JsonStrings $data)
+        if ($strings.Count) { Assert-DistributionBytes $Utf8.GetBytes(($strings -join [char]10)) }
+    }
+}
+
 function Write-Candidate([string]$path,$files) {
+    foreach ($key in $files.Keys) { Assert-DistributionEntry $key $files[$key] }
     $stream = [IO.File]::Open($path,'CreateNew','Write','None')
     try {
         $archive = [IO.Compression.ZipArchive]::new($stream,'Create')
@@ -71,6 +94,7 @@ function Assert-Payload($files,[string]$root) {
             ![Linq.Enumerable]::SequenceEqual[byte]([IO.File]::ReadAllBytes($entry.FullName),$files[$entry.Name])) {
             throw 'Extracted content mismatch'
         }
+        Assert-DistributionEntry $entry.Name $files[$entry.Name]
     }
 }
 
