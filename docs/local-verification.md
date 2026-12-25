@@ -15,11 +15,21 @@ produces a failed child receipt. Use its final **tooling** status and wrapper ex
 The second defaults to Core. An exit other than zero is nonpassing. Never select a
 receipt by newest timestamp. Copy the entire printed ID of the successful attempt.
 
-Read [Desktop coordination](#desktop-coordination) before the next command.
-Substitute your actual IDs.
+With a clean committed Core, use the following commands for the hidden
+render matrix and private archive rehearsal. Substitute the actual Core ID.
+Run them serially. Both leave Desktop unqualified.
 
 ```powershell
 $core = 'core-<32 lowercase hex digits>'
+pwsh -NoProfile -File scripts/verify-offscreen.ps1 -CoreId $core
+pwsh -NoProfile -File scripts/test-distribution.ps1 -CoreId $core
+```
+
+Read [Desktop coordination](#desktop-coordination) before any interactive
+command. Only after independent reservation and the documented preflight
+should you continue with the same Core ID.
+
+```powershell
 pwsh -NoProfile -File scripts/verify-local.ps1 -Suite Desktop -CoreId $core -DesktopReserved
 $desktop = 'desktop-<32 lowercase hex digits>'
 Get-ChildItem ".local-artifacts/$desktop/evidence" -Recurse -Filter *.png
@@ -57,6 +67,24 @@ pass `--capture-layout output.ppm --no-font-cache`. Add `--opengl` for WGL,
 `--minimum` for the minimum logical height or `--dpi=125` to simulate scale.
 The other supported scales are 100, 150 and 200. Never run the bare executable
 as a smoke test.
+
+`verify-offscreen.ps1` verifies a sealed release build. It serializes 68
+cases on each renderer, compares raw RGB bytes by case and checks the
+reviewed Stats hash, dimensions and cache repairs. Review the PNGs under
+`evidence/dx` and `evidence/gl` separately. There are 21 standard views,
+11 synthetic automation cases, 28 minimum-size combinations (765 × 500
+logical at 100, 125, 150 and 200%), six startup samples and two corruption
+tests per renderer. The Honor and lobby loss cases exercise presentation
+only. Rust tests cover transport counts and state transitions.
+
+The three cold/warm pairs per renderer use three fresh cache directories.
+Cold means a new application atlas. OS file and GPU caches remain uncontrolled.
+`readyUs` starts inside the preview renderer and ends after five draws.
+`startupCpuUs` counts process user and kernel CPU time from process start.
+`submitUs` and `redrawCpuUs` cover the next 120 unpaced frame submissions.
+Readback and presentation are excluded. Working sets and peak are in bytes.
+Report each backend separately. These measurements cannot establish displayed
+frame rate, real launch latency, visible idle cost or minimize/restore behavior.
 
 ## Desktop coordination
 
@@ -135,7 +163,15 @@ The native record covers tool identities, selected SDK, header and library
 fingerprints, the classic [vcpkg installation tree](https://learn.microsoft.com/en-us/vcpkg/reference/installation-tree-layout),
 ABI records, package-owned bytes and available build metadata. The SDK sample
 does not capture every compiler input. A [binary cache](https://learn.microsoft.com/en-us/vcpkg/reference/binarycaching)
-can supply installed libraries. Trust in local tools, upstream crates, global Cargo
+can supply installed libraries. The Core child environment retains static CRT
+linkage, applies [Rust path remapping](https://doc.rust-lang.org/rustc/remap-source-paths.html)
+to both spellings of the profile, Cargo home, project and build roots, and
+sets the [MSVC PDB reference](https://learn.microsoft.com/en-us/cpp/build/reference/pdbaltpath-use-alternate-pdb-path)
+to the filename. A forced include keeps the native assertion handler, line
+and expression while substituting a public component name for the source
+path. Core verifies those compile inputs. It scans the release binary for
+private roots and credential patterns as UTF-8 and both UTF-16LE alignments.
+Trust in local tools, upstream crates, global Cargo
 configuration and the Windows machine is assumed. No clean-machine, air-gap or
 byte-for-byte rebuild claim follows from a pass.
 
@@ -179,8 +215,8 @@ Keep the original Cargo executable in the recorded target as well as its
 sealed copy. Import rechecks both. Cargo cleanup would leave the records
 intact but require a new qualification. Commit, working status and byte
 hashes remain distinct. Run paths and local
-logs can identify a developer. Even the executable can contain local paths and
-debug references. Keep the receipts and candidate private.
+logs can identify a developer. Pattern matching cannot prove every path
+or sensitive value is absent. Keep the receipts and candidate private.
 
 Process arguments use [.NET ArgumentList](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.processstartinfo.argumentlist).
 The wrapper uses [bounded waits](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.process.waitforexit)
@@ -193,8 +229,26 @@ correct the cause and start a new ID. Never delete a shared target, evidence
 or cache to obtain a pass. Archive the linked attempts together before
 retiring task-owned scratch space.
 
-The package contains only the verified executable, existing project and ImGui
-licenses, instructions, sanitized provenance and a five-file inventory. A
+## Private archive verification
+
+`test-distribution.ps1` creates a `rehearsal-…` receipt and a private
+`PRIVATE-OFFLINE-REHEARSAL.zip`. It reconstructs the payload from Core a
+second time, checks identical ZIP hashes on that runtime, extracts into a
+new directory, and checks the extracted executable against the Stats reference
+using both renderers. It reimports Core and rechecks the ZIP and checksum
+before reporting success. Rehearsal receipts cannot be passed to the package
+or artifact verifier. Neither the test nor the archive authorizes distribution.
+
+Both paths include the verified executable, project and ImGui licenses,
+instructions, sanitized provenance, `components.json` and a combined notice
+file, plus the inventory of these seven files. The component list uses Cargo
+compiler records, including build-time tools. It reads the locally cached
+crates.io archives only after matching their locked checksums. Keep the
+original registry cache and vcpkg copyright files. Source headers cover the
+two generator packages without separate root notices. The five native library
+packages use SPDX-verified vcpkg files. Review redistribution rights and
+corresponding source separately. Packaging scans each entry, including
+decoded JSON keys and values, for private paths and credential patterns. A
 separate SHA-256 covers the whole ZIP. Independent verification checks the
 flat exact allowlist, [entry attributes](https://learn.microsoft.com/en-us/dotnet/api/system.io.compression.ziparchiveentry.externalattributes),
 case collisions, lengths and bytes before writing. It compares the new
@@ -206,7 +260,8 @@ and raw file hashes. It relies on the original runner for the individual UI
 assertions. Run the smoke check alone. It has its own isolated working directory
 and timeout and does not acquire the interactive driver's mutex.
 
-The [integration note](phase2ea-integration.md) identifies the one commit
-that passed hosted Core under the [manual contract](ci/local-draft-contract.md).
-Keep Desktop local. A further run and a merge require separate owner decisions.
-No paid capacity, alternative CI or public release is authorized.
+The [integration note](phase2ea-integration.md) records a historical hosted
+pass. The [manual contract](ci/local-draft-contract.md) requires a fresh
+first attempt for each reviewed SHA. Check the actual public runner class
+and permission before dispatch. Keep Desktop local and review the
+[release gates](autonomous-program.md) independently.

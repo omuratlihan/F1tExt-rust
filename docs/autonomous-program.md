@@ -12,8 +12,8 @@ at `57a1d98503780daa51474c46947070552bfe58d2` remains on
 | Increment | Acceptance | State and owner |
 | --- | --- | --- |
 | A. Recovery and isolation | Baseline tests, protected fixtures and a shared lease | Implemented, native acceptance deferred |
-| B–D. Interface and reliability | Real views at minimum size, deterministic state tests and two read-only reviews | All views reviewed. Engineering to verify the final render matrix and private build inputs |
-| E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | Engineering and reviewer, pending |
+| B–D. Interface and reliability | Real views at minimum size, deterministic state tests and two read-only reviews | Implemented. [Before and after](ux/README.md) with synthetic data |
+| E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | Engineering to attach exact receipts to the PR. Native Desktop deferred |
 | Release | Verified private bundle, licensing, real-client policy and compatibility evidence | Owner and release reviewer, blocked |
 
 ## Starting point, 2026-12-25
@@ -184,3 +184,51 @@ response, interactive idle or real monitor transitions. Keep those native
 checks pending until a dedicated guest or verified reservation is available.
 PowerShell tooling (74 controls), CI simulations (95 controls) and the
 pinned workflow validator exited 0. Neither set of controls dispatches CI.
+Checkpoint `5f1b9935de2552d358e3c66b605f1c4fdf9b3b26`, tree
+`f723b0ff25a61196bb79dbbe90cee0c281811e89`.
+
+### E. Verification and private staging
+
+Started from D. [The current source tip](https://github.com/omuratlihan/F1tExt-rust/commits/feat/f1text-imgui-ux/)
+and the PR identify the candidate. Record `git show -s --format="%H %T" HEAD`
+with the receipts after committing. Any subsequent change of HEAD requires
+a fresh verification decision. Exact results belong with the tested commit.
+
+Updated the [application guide](../README.md), reviewed synthetic screenshots
+and [local procedure](local-verification.md). A distribution rehearsal now
+repeats the ZIP build, checks the contents before extraction, then runs the
+extracted binary on both hidden renderers. It cannot qualify a package.
+The normal package still requires Desktop and manual image review.
+Component inventory uses compiled Cargo inputs including build tools,
+matching local crate checksums and five native package notices. The
+development probe read 126 crates and 216 notice entries.
+
+An early test revealed a retained file handle on invalid compiler logs.
+The reader now hashes and parses the same closed-file snapshot. Both
+reviewers checked this fix and the final Core and ZIP seal checks.
+`scripts/test-verification.ps1` exited 0 with 83 controls, including
+all prior names. `tools/ci/test-hosted.ps1` exited 0 with 95 simulations.
+`tools/ci/verify-draft.ps1` and pinned actionlint exited 0. These are local
+checks. The workflow uses PowerShell. ShellCheck and pyflakes were absent.
+Verification checkpoint `7af7c90602c8244751c54f4db7018374f448f155`, tree
+`a72c4b2e8c1144b60ac917d57201be20d9e12561`. The following documentation commit carries the
+screenshots and release notes.
+
+### F. Integration and release decision
+
+1. Engineering runs [Core, hidden renders and a private rehearsal](local-verification.md)
+   against the exact commit. Attach the tested tree and executable digest,
+   first-attempt hosted status, observations and limitations to the PR.
+2. The test coordinator arranges an isolated Windows session with both
+   graphics backends. Check interaction, focus, native scaling, failure
+   recovery, CPU and memory at idle, minimization, restore and input timing.
+   Invalidated attempts must be retained. Do not reuse the old native result.
+3. The owner verifies [Riot product registration](https://developer.riotgames.com/policies/general),
+   [game integrity](https://support.riotgames.com/en-us/riot/events/third-party-applications),
+   endpoint use and any necessary policy changes before separately authorized
+   live qualification. Review the source offer, dependency notices and
+   [unreleased changes](unreleased.md) before considering distribution.
+4. The maintainer checks repository rules, resolves review and merges only
+   qualified changes. Preserve other branches and the prototype. Recheck
+   the resulting main SHA, build inputs, Desktop and package. Withhold public
+   releases while mandatory gates are open.

@@ -1,118 +1,129 @@
-# F1tExt-rust
+# F1tExt for Windows
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+Review recent matches, find shared games and manage the League of Legends
+client from one window. F1tExt runs on 64-bit Windows and uses Rust, Dear
+ImGui and FreeType. It supports Direct3D 11 and OpenGL.
 
-A Windows companion app for the League of Legends client, written in Rust. Manage your lobby, look up champion matchups during draft, and review match history from one window alongside the client.
+**This branch is under review.** [Previous releases](https://github.com/omuratlihan/F1tExt-rust/releases)
+predate this interface. The new build has no live-account or anti-cheat
+qualification. Use the [offline verification guide](docs/local-verification.md)
+to try the synthetic views without starting League.
 
-**[Download for Windows (64-bit)](https://github.com/omuratlihan/F1tExt-rust/releases/latest/download/f1t-rust.exe)**
+![Stats showing recent games, champion totals and previously encountered players](docs/stats-765.png)
 
-![Stats view showing match history and player statistics with sample data](docs/stats-765.png)
+All screenshots here are **OFFSCREEN/SYNTHETIC**. They use invented players
+and matches at 765 × 560 and simulated 100% scale.
+[Compare the earlier interface and see recovery examples](docs/ux/README.md).
 
-## Run on Windows
+## Find your way around
 
-Double-click the downloaded `f1t-rust.exe` to start the app. The prebuilt app runs without a Rust or Cargo installation.
+**Waiting for League** means the app is waiting for the local client.
+**Launch** and **Settings** are available while disconnected. If your install
+is in a custom location, choose the folder containing `LeagueClient.exe` in
+Settings. **Waiting for player** means the client has connected and identity
+is still loading. Check the name at the top before taking any action.
 
-If you only see **Launch** and **Settings**, open the League client and sign in. The other tabs appear once F1tExt connects.
+| Tab | What to look for |
+| --- | --- |
+| Game | Lobby modes, preferred roles, invitations and private bots. Switch to Draft & Counter for champion choices, matchups, swaps and chat. Postgame & reports contains honor and manual report review. Expand Manage builds & runes from any panel. |
+| Profile | Presence, status, displayed rank, badges, icons and background. |
+| Player search | Look up an ID, use **Me** for your own profile, then check the displayed identity before any social request. |
+| Stats | Load ranked data, restrictions, mastery and up to 20 recent matches. Select a game for team totals and individual scores. Load recent players and filter by name for shared games. |
+| Tools | Client selection, performance options, restore, minimap scale, champion IDs, social and account tools. |
+| Settings | Window size, capture preference, League folder, game settings backups and client maintenance. |
 
-## Features
+Use **Ctrl+1** through **Ctrl+6** to select a visible tab by position when
+the window has focus and you are outside an editor or dialog. Hover over a
+tab or a **(?)** for help. In champion search, use the arrow keys and Enter
+to select a result or Escape to back out.
 
-- **Lobby and champion select.** Choose a game mode and preferred roles, manage invites, and respond to swap requests. You can also enable automatic ready-check acceptance, picks, and bans.
-- **Champion matchups.** Once an opponent locks in a champion, select your role and their champion to see up to three available picks based on Lolalytics matchup statistics.
-- **Runes and item sets.** Search saved rune pages and item sets, identify imported entries, and delete ones you no longer use.
-- **Match history.** Review individual scores and team totals, or find previous matches you shared with a particular player.
-- **Client performance.** Enable low-spec mode and reduce client animations. The app backs up the settings it changes so you can return to your previous settings with **Restore**.
+## Read the result before retrying
 
-## Screenshots
-
-The Stats preview above shows a sample match history. Expand a tab below to see its controls. All player and match data shown are examples.
+- A checked preference enables a feature. **Acknowledged** means the client
+  accepted a request. **Confirmed** means a later observation showed its effect.
+  If the outcome is **unknown**, inspect the client before deciding what to do.
+  A timeout can happen after the action took effect.
+- If history fails to load, use **Retry history** when the client is ready.
+  **Retry match details** reloads only the selected game. Refreshing history
+  clears the selection. The app labels previous results if a refresh fails.
+- If saving fails on exit, **Cancel** or Escape keeps the app open. Correct
+  the problem and choose **Retry save**. **Exit without saving** discards
+  unsaved changes. Keep the original file when recovering malformed settings.
+- The capture preference shows the request and what Windows could verify.
+  Recording may still be possible. Client maintenance can close League and
+  Riot processes. Finish your session before using it.
 
 <details>
-<summary><strong>Game</strong> &mdash; Lobby and champion select</summary>
+<summary>Lobby, Draft and postgame</summary>
 
-**Lobby**
-
-![Lobby controls, role preferences, and invites](docs/game.png)
-
-**Champion select**
-
-![Champion select with a locked opponent and available counter picks](docs/draft.png)
+![Lobby modes, bot choices and invitations](docs/game.png)
+![Draft with champion selectors, matchups and chat](docs/draft.png)
+![Postgame with honor status and report review](docs/ux/postgame.png)
 
 </details>
 
 <details>
-<summary><strong>Profile</strong> &mdash; Status, presence, and profile settings</summary>
+<summary>Profile, player lookup and tools</summary>
 
-![Profile controls for status, presence, rank, and icons](docs/profile.png)
-
-</details>
-
-<details>
-<summary><strong>Info</strong> &mdash; Player lookup</summary>
-
-![Player lookup by Riot ID with a sample rank and client response](docs/info.png)
+![Status, presence, rank and appearance](docs/profile.png)
+![Synthetic player result with identity and rank](docs/info.png)
+![Client, social and account tools](docs/misc.png)
 
 </details>
 
 <details>
-<summary><strong>Misc</strong> &mdash; Client and account tools</summary>
+<summary>Launch and preferences</summary>
 
-![Client controls, performance settings, and friend requests](docs/misc.png)
-
-</details>
-
-<details>
-<summary><strong>Settings</strong> &mdash; Window and client preferences</summary>
-
-![Window options, League install path, and settings backups](docs/settings.png)
+![Disconnected view and launch options](docs/launch.png)
+![Capture status, installation folder, backups and maintenance](docs/settings.png)
 
 </details>
 
-<details>
-<summary><strong>Launch</strong> &mdash; Before the client connects</summary>
+## Data and account safety
 
-![Client launcher with language and launch arguments](docs/launch.png)
+F1tExt uses the local League Client HTTPS API. Ordinary startup can connect to
+a running client and act on saved preferences, including ready checks, champion
+selection, bans, messages and postgame actions. The app also uses Riot Data
+Dragon for patch information and Lolalytics for matchup data. External lookup
+links can open a browser. Settings and game settings backups live under
+`%APPDATA%\F1tExt`. The optional `F1T_LEAGUE_LOCKFILE` override points to a
+local lockfile. Keep its contents, logs and personal configuration private.
 
-</details>
+Keep this version offline pending review of the existing automation, player
+data and account actions against [Riot's third-party application rules](https://support.riotgames.com/en-us/riot/events/third-party-applications),
+[general policies](https://developer.riotgames.com/policies/general) and
+[League Client guidance](https://developer.riotgames.com/docs/lol).
+Registration, approval and live compatibility have not been verified.
 
-## How it works
+## Build and check the source
 
-F1tExt connects to the running League client through its local HTTPS API (LCU API). The client tells the app whether you are in a lobby, in champion select, or on the post-game screen. F1tExt uses that state to send actions at the appropriate time. For example, if you enable auto-accept, the app waits for a ready check before sending the acceptance request.
+Use Rust 1.100.1 for `x86_64-pc-windows-msvc`, Visual Studio's **Desktop
+development with C++** workload, a Windows SDK and static x64 FreeType with
+brotli, bzip2, PNG and zlib. Set `VCPKG_ROOT` in PowerShell to the existing
+vcpkg installation. See [the verified Windows profile](docs/local-verification.md#local-profile-and-missing-prerequisites)
+for exact versions, dependencies and cache setup.
 
-Lobby details and match history come from the local client. F1tExt uses Riot Data Dragon to identify the patch version and Lolalytics for champion matchup statistics. It stores your preferences and settings backups on your PC under `%APPDATA%\F1tExt`.
+```powershell
+cargo test --locked --offline
+cargo build --release --locked --offline
+```
 
-## Build from source
+For a private build with compiler path remapping, full lint, both test
+profiles and a sealed executable, use `scripts/verify-local.ps1 -Suite Core`.
+Keep ordinary developer builds private. For a noninteractive visual check,
+pass that Core ID to `scripts/verify-offscreen.ps1`. Never use a bare
+executable as an offline smoke test.
 
-You need 64-bit Windows, stable Rust with the MSVC toolchain, Visual Studio Build Tools with the **Desktop development with C++** workload and Windows SDK, and vcpkg.
+[Program status and release gates](docs/autonomous-program.md) ·
+[Local verification](docs/local-verification.md) ·
+[Dear ImGui license](native/imgui/LICENSE.txt) ·
+[GPL-3.0-only](LICENSE)
 
-1. In PowerShell, set `VCPKG_ROOT` to your vcpkg installation directory and install FreeType. This example assumes vcpkg is in `C:\vcpkg`.
+Copyright © 2026 F1tExt-rust contributors. AI tools assisted with development
+and documentation.
 
-   ```powershell
-   $env:VCPKG_ROOT = 'C:\vcpkg'
-   & "$env:VCPKG_ROOT\vcpkg.exe" install freetype:x64-windows-static
-   ```
-
-2. From the repository root, build the app.
-
-   ```powershell
-   cargo build --release --locked
-   ```
-
-3. Open the League client, sign in, and start F1tExt.
-
-   ```powershell
-   .\target\release\f1t-rust.exe
-   ```
-
-If League is installed in a custom directory, set the installation path in the app or point the `F1T_LEAGUE_LOCKFILE` environment variable to the client's `lockfile`. To run the unit tests, use `cargo test --release --locked` from the repository root.
-
-## Credits and AI assistance
-
-The interface uses Dear ImGui. [Dear ImGui license](native/imgui/LICENSE.txt)
-
-AI tools assisted with the development of F1tExt and the preparation of this documentation.
-
-## License
-
-Copyright (c) 2026 F1tExt-rust contributors.
-
-This project is licensed under the GNU General Public License v3.0. Read the full terms in [LICENSE](LICENSE).
+F1tExt is independent of Riot Games. Riot Games does not endorse F1tExt, and
+the views expressed here belong to the contributors. They do not represent
+Riot Games or anyone involved in producing or managing its properties.
+Riot Games and all associated properties are trademarks or registered
+trademarks of Riot Games, Inc.
