@@ -6,7 +6,7 @@ function New-FixtureEnvironment([string]$root,[string]$appName='fixture-appdata'
 }
 
 function Assert-Capture([string]$root,[string]$renderer,[string]$atlas,[string]$observation='',
-        [ValidateSet(100,125,150,200)][int]$Dpi=100,[switch]$Minimum) {
+        [ValidateSet(100,125,150,175,200)][int]$Dpi=100,[switch]$Minimum) {
     $scale=($Dpi/100.0).ToString([Globalization.CultureInfo]::InvariantCulture)
     $timing='^OFFSCREEN/SYNTHETIC scale='+[regex]::Escape($scale)+' elapsed_ms=\d+$'
     $width=[int][Math]::Round(765*$Dpi/100,[MidpointRounding]::AwayFromZero)

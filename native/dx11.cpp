@@ -23,6 +23,7 @@ struct Dx11 {
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGISwapChain1> swap_chain;
     ComPtr<ID3D11RenderTargetView> target;
+    UINT target_height = 0;
     bool imgui_ready = false;
 
     ~Dx11() {
@@ -35,6 +36,9 @@ struct Dx11 {
         const auto result = swap_chain->GetBuffer(0, IID_PPV_ARGS(&buffer));
         if (FAILED(result))
             return result;
+        D3D11_TEXTURE2D_DESC desc{};
+        buffer->GetDesc(&desc);
+        target_height = desc.Height;
         return device->CreateRenderTargetView(buffer.Get(), nullptr, &target);
     }
 };
@@ -96,7 +100,7 @@ extern "C" void f1t_dx11_draw(Dx11* dx) {
     dx->context->OMSetRenderTargets(1, &target, nullptr);
     const float background[]{0.f, 0.f, 0.f, 1.f};
     dx->context->ClearRenderTargetView(target, background);
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData(), dx->target_height);
 }
 
 extern "C" HRESULT f1t_dx11_present(Dx11* dx) {

@@ -15,7 +15,7 @@ function Get-OffscreenPlan {
     }
     $views='layout','history','waiting','loading','empty','failed','detail-failed','detail',
         'launch','settings','privacy','save-error','game','draft','postgame','report','builds',
-        'players','player-result','profile','tools'
+        'players','player-result','profile','tools','build-review'
     foreach ($page in $views) {
         [ordered]@{name=$page;page=$page;dpi=100;minimum=$false;measure=$false;atlas='cached';cache=3;observation=''}
     }
@@ -26,8 +26,8 @@ function Get-OffscreenPlan {
             measure=$false;atlas='built';cache=3;observation=$expect[$name]
         }
     }
-    foreach ($dpi in 100,125,150,200) {
-        foreach ($page in 'layout','game','draft','settings','detail','save-error','player-result') {
+    foreach ($dpi in 100,125,150,175,200) {
+        foreach ($page in 'layout','game','draft','settings','detail','save-error','player-result','build-review') {
             [ordered]@{
                 name="minimum-$dpi-$page";page=$page;dpi=$dpi;minimum=$true
                 measure=$false;atlas='cached';cache=3;observation=''

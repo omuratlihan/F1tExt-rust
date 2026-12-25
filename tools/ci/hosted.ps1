@@ -253,8 +253,8 @@ function Write-BootstrapSummary($setup) {
 
 function Assert-ToolingInventory([string[]]$controls) {
     [array]::Sort($controls,[StringComparer]::Ordinal)
-    if ($controls.Count -ne 83 -or
-        (Get-TextHash ($controls -join '|')) -cne '4B652901355DE9C57684380F05A7AD31163772C3A5C8CEEEC0CF7E79674BA663') {
+    if ($controls.Count -ne 85 -or
+        (Get-TextHash ($controls -join '|')) -cne 'B3CA6D0501B956BD5059D0EF05BCCF89B7000AD5383564F5E4DCEC18C8DDCAF6') {
         throw 'Unexpected tooling inventory'
     }
 }
@@ -264,7 +264,7 @@ function Confirm-HostedTooling($setup) {
     Assert-Source $setup.source $tooling.source
     Assert-Source $setup.source (Get-Source)
     Assert-ToolingInventory $tooling.controls
-    Write-Host 'Tooling exit=0 controls=83 Desktop NOT RUN'
+    Write-Host 'Tooling exit=0 controls=85 Desktop NOT RUN'
 }
 
 function Confirm-HostedCore($setup) {

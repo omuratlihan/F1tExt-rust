@@ -65,15 +65,15 @@ focus, native monitor scaling, input, screen recording or a live account.
 Use isolated output and temporary directories. For a single manual frame
 pass `--capture-layout output.ppm --no-font-cache`. Add `--opengl` for WGL,
 `--minimum` for the minimum logical height or `--dpi=125` to simulate scale.
-The other supported scales are 100, 150 and 200. Never run the bare executable
+The other supported scales are 100, 150, 175 and 200. Never run the bare executable
 as a smoke test.
 
-`verify-offscreen.ps1` verifies a sealed release build. It serializes 68
+`verify-offscreen.ps1` verifies a sealed release build. It serializes 81
 cases on each renderer, compares raw RGB bytes by case and checks the
 reviewed Stats hash, dimensions and cache repairs. Review the PNGs under
-`evidence/dx` and `evidence/gl` separately. There are 21 standard views,
-11 synthetic automation cases, 28 minimum-size combinations (765 × 500
-logical at 100, 125, 150 and 200%), six startup samples and two corruption
+`evidence/dx` and `evidence/gl` separately. There are 22 standard views,
+11 synthetic automation cases, 40 minimum-size combinations (765 × 500
+logical at 100, 125, 150, 175 and 200%), six startup samples and two corruption
 tests per renderer. The Honor and lobby loss cases exercise presentation
 only. Rust tests cover transport counts and state transitions.
 

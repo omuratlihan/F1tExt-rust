@@ -106,6 +106,70 @@ fn automatic_build_refresh_waits_for_a_player_then_runs_once() {
 }
 
 #[test]
+fn build_review_cancels_on_escape_rename_or_account_change_without_queueing() {
+    for change in ["escape", "default", "rename", "account"] {
+        with_context(|ctx| {
+            let mut view = View::default();
+            view.prepare_preview();
+            view.prefs.builds_open = true;
+            let mut model = crate::fixture();
+            model.builds.account = 7;
+            model.builds.runes = vec![
+                (2, "F1t Rust Practice".into()),
+                (3, "F1tExt Hidden".into()),
+                (4, "Other".into()),
+            ];
+            let draw = |ctx: &mut Context, view: &mut View, model: &Model| {
+                let job = view.draw(ctx.frame(), model, None, "", Some(Tab::Game), None);
+                ctx.render();
+                assert!(job.is_none());
+            };
+            if change == "default" {
+                // ImGui starts with navigation highlighting disabled. Enter
+                // keyboard navigation before opening the confirmation.
+                for _ in 0..5 {
+                    draw(ctx, &mut view, &model);
+                }
+                for down in [true, false, false, false] {
+                    ctx.io_mut().add_key_event(Key::DownArrow, down);
+                    draw(ctx, &mut view, &model);
+                }
+                assert!(ctx.io().nav_visible);
+            }
+            view.preview_build_review = true;
+            for _ in 0..5 {
+                draw(ctx, &mut view, &model);
+            }
+            let pending = view.delete_pending.as_ref().unwrap();
+            if change == "default" {
+                assert!(ctx.io().nav_visible, "navigation hidden on the modal");
+            }
+            assert_eq!(pending.action.deletion_counts(), (0, 2));
+            assert_eq!(pending.review.as_ref().unwrap().hidden, 1);
+            match change {
+                "escape" => ctx.io_mut().add_key_event(Key::Escape, true),
+                "default" => {
+                    // ImGui uses Enter for input and Space for activation.
+                    // Enter must never delete. The default button must cancel.
+                    for down in [true, false] {
+                        ctx.io_mut().add_key_event(Key::Enter, down);
+                        draw(ctx, &mut view, &model);
+                    }
+                    assert!(view.delete_pending.is_some());
+                    ctx.io_mut().add_key_event(Key::Space, true);
+                }
+                "rename" => model.builds.runes[1].1 = "F1tExt New".into(),
+                _ => model.builds.account = 8,
+            }
+            for _ in 0..4 {
+                draw(ctx, &mut view, &model);
+            }
+            assert!(view.delete_pending.is_none(), "{change}");
+        });
+    }
+}
+
+#[test]
 fn pending_launch_and_unidentified_account_disable_confirmation_controls() {
     for launching in [true, false] {
         with_context(|ctx| {

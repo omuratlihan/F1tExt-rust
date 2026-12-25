@@ -1,6 +1,7 @@
 //! Stats reads are explicit. The worker owns admission, identity and completion.
 use super::{
-    Job, Model, SCROLL_TABLE, T, View, cells, help, palette, primary, section, stats, status, table,
+    Job, Model, SCROLL_TABLE, T, View, cells, counted, help, palette, primary, section, stats,
+    status, table,
 };
 use crate::stats::presentation::{Snapshot, Status};
 use imgui::{StyleColor, Ui};
@@ -82,24 +83,34 @@ fn history_toolbar(ui: &Ui, history: &Snapshot<'_>) -> Option<Job> {
         Status::Loading => ui.text_disabled("Waiting for the client to return recent games."),
         Status::Ready => {
             let wins = history.matches.iter().filter(|m| m.won).count();
-            ui.text(format!("{count} games"));
+            ui.text(counted(count, "game", "games"));
             ui.same_line();
-            ui.text_colored(palette::WIN, format!("{wins} wins"));
+            ui.text_colored(palette::WIN, counted(wins, "win", "wins"));
             ui.same_line();
-            ui.text_colored(palette::LOSS, format!("{} losses", count - wins));
+            ui.text_colored(palette::LOSS, counted(count - wins, "loss", "losses"));
             ui.same_line_with_spacing(0., 16.);
-            ui.text_disabled("Select a match for team stats.");
+            if let Some((row, _)) = selected_match(history) {
+                ui.text_disabled(format!("Match #{row} selected"));
+            } else {
+                ui.text_disabled("Select a match for team stats.");
+            }
         }
     }
     load.then_some(Job::History)
 }
 
-fn detail_retry(history: &Snapshot<'_>) -> Option<u64> {
-    history.selected.filter(|&id| {
-        history.detail == Status::Failed
-            && history.history != Status::Loading
-            && history.matches.iter().any(|row| row.id == id)
-    })
+fn selected_match(history: &Snapshot<'_>) -> Option<(usize, u64)> {
+    let id = history.selected?;
+    history
+        .matches
+        .iter()
+        .position(|row| row.id == id)
+        .map(|i| (i + 1, id))
+}
+
+fn detail_retry(history: &Snapshot<'_>) -> Option<(usize, u64)> {
+    selected_match(history)
+        .filter(|_| history.detail == Status::Failed && history.history != Status::Loading)
 }
 
 impl View {
@@ -281,14 +292,14 @@ impl View {
                 },
             );
         }
-        if let Some(id) = detail_retry(&history) {
+        if let Some((row, id)) = detail_retry(&history) {
             if ui.button("Retry match details") {
                 job = Some(Job::Detail(id));
             }
             ui.same_line();
             ui.text_colored(
                 palette::STATUS_ERROR,
-                "Details unavailable. Retry or choose another match.",
+                format!("Match #{row} unavailable. Retry or choose another match."),
             );
         } else if history.detail == Status::Loading {
             ui.text_colored(palette::PENDING, "Waiting for the selected match...");
@@ -300,8 +311,8 @@ impl View {
             );
             let friends = rows.iter().filter(|row| row.person.friend).count();
             ui.text_disabled(format!(
-                "{} players, {friends} on your friend list",
-                rows.len()
+                "{}, {friends} on your friend list",
+                counted(rows.len(), "player", "players")
             ));
             help(
                 ui,
@@ -518,8 +529,8 @@ impl View {
             ui.same_line();
             let friends = m.people.iter().filter(|p| p.friend).count();
             ui.text_disabled(format!(
-                "{} players, {friends} on your friend list",
-                m.people.len()
+                "{}, {friends} on your friend list",
+                counted(m.people.len(), "player", "players")
             ));
             let height = line * 13. + 2.;
             let left = (ui.content_region_avail()[0] * 0.27).clamp(180., 240.);
@@ -565,22 +576,24 @@ impl View {
                         ui.text_wrapped(format!("Matches with {name}"));
                         let wins = rows.iter().filter(|(_, m, _)| m.won).count();
                         let total = history.matches.len();
+                        let games = counted(total, "match", "matches");
                         let summary = if total == 0 {
                             "Load the match history first".to_owned()
                         } else if rows.is_empty() && *failed == 0 {
-                            format!("Not in any of your last {total} matches")
+                            format!("No shared games in your last {games}")
                         } else if rows.is_empty() {
-                            format!(
-                                "Not found in the last {total} matches ({failed} could not be read)"
-                            )
+                            format!("Not found in the last {games} ({failed} could not be read)")
                         } else {
                             let mut summary = format!(
-                                "{} of your last {total} matches - {wins}W {}L",
+                                "{} of your last {games} - {wins}W {}L",
                                 rows.len(),
                                 rows.len() - wins
                             );
                             if *failed > 0 {
-                                summary.push_str(&format!(" ({failed} games could not be read)"));
+                                summary.push_str(&format!(
+                                    " ({} could not be read)",
+                                    counted(*failed, "game", "games")
+                                ));
                             }
                             summary
                         };

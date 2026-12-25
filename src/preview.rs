@@ -22,6 +22,7 @@ enum Page<'a> {
     Players,
     PlayerResult,
     Builds,
+    BuildReview,
     Game,
     Draft,
     Postgame,
@@ -68,8 +69,9 @@ fn parse(args: &[String]) -> Result<Capture<'_>, &'static str> {
                     "--dpi=100" => 1.,
                     "--dpi=125" => 1.25,
                     "--dpi=150" => 1.5,
+                    "--dpi=175" => 1.75,
                     "--dpi=200" => 2.,
-                    _ => return Err("Expected --dpi=100|125|150|200"),
+                    _ => return Err("Expected --dpi=100|125|150|175|200"),
                 });
             }
             other => rest.push(other),
@@ -93,6 +95,7 @@ fn parse(args: &[String]) -> Result<Capture<'_>, &'static str> {
         ["--capture-players", path] => (Page::Players, *path),
         ["--capture-player-result", path] => (Page::PlayerResult, *path),
         ["--capture-builds", path] => (Page::Builds, *path),
+        ["--capture-build-review", path] => (Page::BuildReview, *path),
         ["--capture-game", path] => (Page::Game, *path),
         ["--capture-postgame", path] => (Page::Postgame, *path),
         ["--capture-draft", path] => (Page::Draft, *path),
@@ -203,12 +206,17 @@ fn seed(page: Page<'_>) -> Result<(Model, ui::View), String> {
             ],
         ));
     }
-    if page == Page::Builds {
+    if matches!(page, Page::Builds | Page::BuildReview) {
         view.prefs.builds_open = true;
         model.builds.account = 1;
         model.builds.sets = vec![("F1tExt-demo".into(), "Practice".into())];
         model.builds.runes = vec![(1, "Fixture page".into())];
         model.builds.builtin_runes = vec!["Built-in preset".into()];
+        if page == Page::BuildReview {
+            view.preview_build_review = true;
+            model.builds.runes.push((2, "F1t Rust Example".into()));
+            model.builds.runes.push((3, "F1tExt Practice".into()));
+        }
         model.draft.phase = "EndOfGame".into();
     }
     if page == Page::Privacy {

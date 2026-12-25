@@ -179,6 +179,97 @@ fn cancel(ui: &Ui) -> bool {
     clicked || ui.is_key_pressed_no_repeat(imgui::Key::Escape)
 }
 
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+#[derive(Debug, PartialEq)]
+struct ReviewedEntry {
+    kind: &'static str,
+    id: String,
+    name: String,
+    hidden: bool,
+}
+
+impl ReviewedEntry {
+    fn label(&self) -> String {
+        // Keep raw IDs and names in the snapshot. Only the rendered label
+        // may replace a newline or tab with a space.
+        let suffix = if self.hidden { " (hidden)" } else { "" };
+        let name = self.name.replace(char::is_control, " ");
+        format!("{} · {name}{suffix}", self.kind)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct DeletionPreview {
+    target: String,
+    hidden: usize,
+    entries: Vec<ReviewedEntry>,
+}
+
+struct PendingDeletion {
+    account: u64,
+    action: crate::builds::Action,
+    review: Option<DeletionPreview>,
+}
+
+fn review_targets<T: Eq + std::hash::Hash + ToString>(
+    targets: &std::collections::HashSet<T>,
+    rows: &[(T, String)],
+    filter: &str,
+    kind: &'static str,
+    review: &mut DeletionPreview,
+) -> Option<()> {
+    // Use list order, including hidden rows. Never silently collapse two
+    // different entries into the single ID a write would address.
+    let mut seen = std::collections::HashSet::new();
+    for (key, name) in rows.iter().filter(|(key, _)| targets.contains(key)) {
+        if !seen.insert(key) {
+            return None;
+        }
+        let hidden = !filter.is_empty() && !name.to_lowercase().contains(filter);
+        review.hidden += usize::from(hidden);
+        review.entries.push(ReviewedEntry {
+            kind,
+            id: key.to_string(),
+            name: name.clone(),
+            hidden,
+        });
+    }
+    (seen.len() == targets.len()).then_some(())
+}
+
+fn deletion_summary(
+    action: &crate::builds::Action,
+    lists: &crate::builds::Lists,
+    filter: &str,
+) -> Option<DeletionPreview> {
+    use crate::builds::Action::*;
+    let (sets, runes) = action.deletion_counts();
+    let items = counted(sets, "item set", "item sets");
+    let pages = counted(runes, "rune page", "rune pages");
+    let target = match (sets, runes) {
+        (0, 0) => return None,
+        (0, _) => pages,
+        (_, 0) => items,
+        _ => format!("{items} and {pages}"),
+    };
+    let filter = filter.trim().to_lowercase();
+    let mut review = DeletionPreview {
+        target,
+        hidden: 0,
+        entries: Vec::with_capacity(sets + runes),
+    };
+    if let DeleteSets(ids) | DeleteImported(ids, _) = action {
+        review_targets(ids, &lists.sets, &filter, "Item set", &mut review)?;
+    }
+    if let DeleteRunes(ids) | DeleteImported(_, ids) = action {
+        review_targets(ids, &lists.runes, &filter, "Rune page", &mut review)?;
+    }
+    Some(review)
+}
+
 fn primary(ui: &Ui, label: &str) -> bool {
     let _base = ui.push_style_color(StyleColor::Button, [0.09, 0.34, 0.34, 1.]);
     let _hover = ui.push_style_color(StyleColor::ButtonHovered, [0.12, 0.43, 0.42, 1.]);
@@ -1241,6 +1332,7 @@ pub struct View {
     // Only the normal application may launch an external process from the UI.
     pub live: bool,
     pub preview_report: bool,
+    pub preview_build_review: bool,
     pub ready: crate::ready::Config,
     pub game_visible: bool,
     game_panel: Option<play::Panel>,
@@ -1274,9 +1366,9 @@ pub struct View {
     pub bot_selection: BotSelection,
     modes_requested: bool,
     champion_pick_ui: [ChampionPicker; 2],
-    set_selection: std::collections::HashSet<String>,
-    rune_selection: std::collections::HashSet<u64>,
-    delete_pending: Option<(u64, crate::builds::Action)>,
+    set_selection: std::collections::HashMap<String, String>,
+    rune_selection: std::collections::HashMap<u64, String>,
+    delete_pending: Option<PendingDeletion>,
     build_filter: String,
     builds_requested: bool,
     pub prefs: crate::preferences::Preferences,
@@ -1604,6 +1696,22 @@ impl View {
         self.counter_identity_error = None;
         self.counter_attempted = None;
     }
+    fn retain_build_selection(&mut self, lists: &crate::builds::Lists) {
+        // A refreshed ID alone cannot identify the entry the user selected.
+        self.set_selection.retain(|id, name| {
+            lists
+                .sets
+                .iter()
+                .any(|(key, title)| key == id && title == name)
+        });
+        self.rune_selection.retain(|id, name| {
+            lists
+                .runes
+                .iter()
+                .any(|(key, title)| key == id && title == name)
+        });
+    }
+
     fn builds(&mut self, ui: &Ui, model: &Model, allow_refresh: bool) -> Option<Job> {
         use crate::builds::Action;
         unsafe {
@@ -1631,14 +1739,19 @@ impl View {
         }
         ui.same_line();
         ui.text_disabled(format!(
-            "{} item sets | {} rune pages",
-            lists.sets.len(),
-            lists.runes.len() + lists.builtin_runes.len()
+            "{} | {}",
+            counted(lists.sets.len(), "item set", "item sets"),
+            counted(
+                lists.runes.len() + lists.builtin_runes.len(),
+                "rune page",
+                "rune pages"
+            )
         ));
-        self.set_selection
-            .retain(|id| lists.sets.iter().any(|(key, _)| key == id));
-        self.rune_selection
-            .retain(|id| lists.runes.iter().any(|(key, _)| key == id));
+        self.retain_build_selection(lists);
+        let preview = !self.live && std::mem::take(&mut self.preview_build_review);
+        if preview {
+            self.build_filter = "Practice".into();
+        }
         let buttons = [
             (
                 "Delete all sets...",
@@ -1667,11 +1780,11 @@ impl View {
             ),
             (
                 "Delete selected sets...",
-                Action::DeleteSets(self.set_selection.clone()),
+                Action::DeleteSets(self.set_selection.keys().cloned().collect()),
             ),
             (
                 "Delete selected runes...",
-                Action::DeleteRunes(self.rune_selection.clone()),
+                Action::DeleteRunes(self.rune_selection.keys().copied().collect()),
             ),
         ];
         for (i, (label, choice)) in buttons.into_iter().enumerate() {
@@ -1684,28 +1797,73 @@ impl View {
             ui.same_line();
             let _disabled =
                 ui.begin_disabled(lists.account == 0 || choice.deletion_counts() == (0, 0));
-            if ui.button(label) {
-                self.delete_pending = Some((lists.account, choice));
+            if ui.button(label) || (preview && matches!(choice, Action::DeleteImported(..))) {
+                self.delete_pending = Some(PendingDeletion {
+                    account: lists.account,
+                    review: deletion_summary(&choice, lists, &self.build_filter),
+                    action: choice,
+                });
                 ui.open_popup("Delete builds or runes");
             }
         }
         ui.modal_popup("Delete builds or runes", || {
-            let Some((_, pending)) = self
-                .delete_pending
-                .as_ref()
-                .filter(|(owner, _)| *owner == lists.account)
+            let valid = self.delete_pending.as_ref().and_then(|pending| {
+                let review = pending.review.as_ref()?;
+                (pending.account == lists.account
+                    && lists.account != 0
+                    && deletion_summary(&pending.action, lists, &self.build_filter).as_ref()
+                        == Some(review))
+                .then_some((&pending.action, review))
+            });
+            let Some((
+                pending,
+                DeletionPreview {
+                    target,
+                    hidden,
+                    entries,
+                },
+            )) = valid
             else {
                 self.delete_pending = None;
-                ui.close_current_popup();
+                ui.text_colored(
+                    palette::PENDING,
+                    "Changed or ambiguous entries. Refresh the lists before deleting.",
+                );
+                if cancel(ui) {
+                    ui.close_current_popup();
+                }
                 return;
             };
-            let (sets, runes) = pending.deletion_counts();
             ui.text_disabled("Connected account");
             ui.same_line();
             ui.text(&model.player.name);
-            ui.text(format!(
-                "Delete {sets} item sets and {runes} rune pages from this account?"
-            ));
+            ui.text(format!("Delete {target} from this account?"));
+            if matches!(pending, Action::DeleteImported(..)) {
+                ui.text("Matches set IDs starting with 'F1tExt-' and page names");
+                ui.text("starting with 'F1tExt ' or 'F1t Rust ' (including the space).");
+                ui.text_colored(
+                    palette::PENDING,
+                    "Manually named pages can match. Check each entry.",
+                );
+            }
+            if *hidden != 0 {
+                ui.text_colored(
+                    palette::PENDING,
+                    format!(
+                        "Includes {} hidden by your search.",
+                        counted(*hidden, "entry", "entries")
+                    ),
+                );
+            }
+            let height = (entries.len().min(5) as f32 + 1.) * ui.text_line_height_with_spacing();
+            ui.child_window("Deletion targets")
+                .size([460., height])
+                .border(true)
+                .build(|| {
+                    for entry in entries {
+                        ui.text_wrapped(entry.label());
+                    }
+                });
             ui.text_colored(
                 palette::PENDING,
                 "This cannot be undone. Built-in pages are kept.",
@@ -1716,11 +1874,16 @@ impl View {
                 self.delete_pending = None;
                 ui.close_current_popup();
             } else if delete {
-                action = self.delete_pending.take().map(|(_, action)| action);
+                action = self.delete_pending.take().map(|pending| pending.action);
+                self.set_selection.clear();
+                self.rune_selection.clear();
                 ui.close_current_popup();
             }
         });
         let filter = self.build_filter.trim().to_lowercase();
+        if !filter.is_empty() {
+            ui.text_disabled("Search filters the list only. Hidden entries can still be selected.");
+        }
         let visible = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
         let list_height =
             if lists.sets.is_empty() && lists.runes.is_empty() && lists.builtin_runes.is_empty() {
@@ -1737,13 +1900,8 @@ impl View {
             ui.table_next_column();
             ui.text(format!("Item sets ({} selected)", self.set_selection.len()));
             if ui.small_button("Select visible##sets") {
-                self.set_selection.extend(
-                    lists
-                        .sets
-                        .iter()
-                        .filter(|(_, name)| visible(name))
-                        .map(|(id, _)| id.clone()),
-                );
+                self.set_selection
+                    .extend(lists.sets.iter().filter(|(_, name)| visible(name)).cloned());
             }
             ui.same_line();
             if ui.small_button("Clear selection##sets") {
@@ -1762,10 +1920,10 @@ impl View {
                         } else {
                             name.clone()
                         };
-                        let mut selected = self.set_selection.contains(id);
+                        let mut selected = self.set_selection.contains_key(id);
                         if ui.checkbox(format!("{label}##{id}"), &mut selected) {
                             if selected {
-                                self.set_selection.insert(id.clone());
+                                self.set_selection.insert(id.clone(), name.clone());
                             } else {
                                 self.set_selection.remove(id);
                             }
@@ -1786,7 +1944,7 @@ impl View {
                         .runes
                         .iter()
                         .filter(|(_, name)| visible(name))
-                        .map(|(id, _)| *id),
+                        .cloned(),
                 );
             }
             ui.same_line();
@@ -1806,10 +1964,10 @@ impl View {
                         } else {
                             name.clone()
                         };
-                        let mut selected = self.rune_selection.contains(id);
+                        let mut selected = self.rune_selection.contains_key(id);
                         if ui.checkbox(format!("{label}##{id}"), &mut selected) {
                             if selected {
-                                self.rune_selection.insert(*id);
+                                self.rune_selection.insert(*id, name.clone());
                             } else {
                                 self.rune_selection.remove(id);
                             }
@@ -1958,6 +2116,98 @@ mod tests {
     use crate::lcu::{Lcu, MockRequest};
     use serde_json::json;
     use std::{sync::mpsc, time::Instant};
+
+    #[test]
+    fn build_confirmation_counts_hidden_targets_and_rejects_ambiguous_or_missing_ids() {
+        use crate::builds::{Action, Lists};
+        let mut lists = Lists {
+            sets: vec![
+                ("a".into(), "Practice".into()),
+                ("b".into(), "Other".into()),
+            ],
+            runes: vec![(5, "Practice page".into())],
+            builtin_runes: vec!["Built in".into()],
+            ..Default::default()
+        };
+        let single = Action::DeleteSets(["b".into()].into());
+        let all = Action::DeleteImported(["a".into(), "b".into()].into(), [5].into());
+        let review = deletion_summary(&single, &lists, "").unwrap();
+        assert_eq!(review.target, "1 item set");
+        assert_eq!(review.hidden, 0);
+        assert_eq!(review.entries[0].label(), "Item set · Other");
+        let review = deletion_summary(&all, &lists, " PracTice ").unwrap();
+        assert_eq!(review.target, "2 item sets and 1 rune page");
+        assert_eq!(review.hidden, 1);
+        assert_eq!(
+            review
+                .entries
+                .iter()
+                .map(ReviewedEntry::label)
+                .collect::<Vec<_>>(),
+            [
+                "Item set · Practice",
+                "Item set · Other (hidden)",
+                "Rune page · Practice page"
+            ]
+        );
+        lists.runes[0].1 = "Practice\tpage".into();
+        let changed = deletion_summary(&all, &lists, "Practice").unwrap();
+        assert_eq!(review.entries[2].label(), changed.entries[2].label());
+        assert_ne!(review, changed);
+        lists.sets.push(("b".into(), "Duplicate".into()));
+        assert_eq!(deletion_summary(&single, &lists, "Practice"), None);
+        lists.sets.clear();
+        assert_eq!(deletion_summary(&single, &lists, ""), None);
+    }
+
+    #[test]
+    fn skipped_renamed_entries_stay_unselected_after_refresh_and_retry() {
+        use crate::builds::{Action, Lists};
+        let mut lists = Lists {
+            account: 7,
+            sets: vec![
+                ("a".into(), "Shown".into()),
+                ("b".into(), "Unchanged".into()),
+            ],
+            runes: vec![(2, "Shown".into())],
+            ..Default::default()
+        };
+        let mut view = View {
+            build_filter: "Shown".into(),
+            set_selection: lists.sets.iter().cloned().collect(),
+            rune_selection: lists.runes.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let pages = json!([{"id":2,"name":"Replacement","isDeletable":true}]);
+        let get = |endpoint, value| MockRequest {
+            method: reqwest::Method::GET,
+            endpoint,
+            body: None,
+            result: Ok(value),
+        };
+        let mut client = Lcu::mocked([
+            get("/lol-login/v1/session", json!({"summonerId":7})),
+            get("/lol-perks/v1/pages", pages.clone()),
+            get(
+                "/lol-item-sets/v1/item-sets/7/sets",
+                json!({"itemSets":[
+                    {"uid":"a","title":"Replacement"},{"uid":"b","title":"Unchanged"}
+                ]}),
+            ),
+            get("/lol-perks/v1/pages", pages),
+        ]);
+        crate::builds::run(&mut client, 1, &mut lists, Action::DeleteRunes([2].into())).unwrap();
+        client.assert_mock_complete();
+        assert!(lists.notice.contains("skipped"));
+        view.retain_build_selection(&lists);
+        assert_eq!(
+            view.set_selection,
+            [("b".into(), "Unchanged".into())].into()
+        );
+        let retry = Action::DeleteRunes(view.rune_selection.keys().copied().collect());
+        assert_eq!(retry.deletion_counts(), (0, 0));
+        assert_eq!(deletion_summary(&retry, &lists, &view.build_filter), None);
+    }
 
     #[test]
     fn saved_champion_is_visible_before_opening_the_picker_or_receiving_the_catalog() {

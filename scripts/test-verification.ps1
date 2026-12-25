@@ -75,20 +75,23 @@ if ($mode -eq 'hang') { Start-Sleep -Seconds 60 }
 function Test-OffscreenContract {
     $cases=@(Get-OffscreenPlan)
     $names=@($cases|ForEach-Object {$_.name})
-    Confirm-Control '68 unique synthetic cases' ($cases.Count -eq 68 -and ($names | Sort-Object -Unique).Count -eq 68)
+    $prior=@($cases | Where-Object { $_.page -cne 'build-review' -and $_.dpi -ne 175 })
+    Confirm-Control '68 unique synthetic cases' ($prior.Count -eq 68 -and ($prior.name | Sort-Object -Unique).Count -eq 68)
+    Confirm-Control '81 unique cases with deletion review and 175% scaling' ($cases.Count -eq 81 -and ($names | Sort-Object -Unique).Count -eq 81)
     foreach ($backend in 'dx','gl') {
         $valid=$true
         foreach ($case in $cases) {
             $options=@(Get-OffscreenArguments $case $backend)
-            if (($options -join ' ') -cnotmatch ('^--capture-(?:layout|history|waiting|loading|empty|failed|detail-failed|detail|launch|settings|privacy|save-error|game|draft|postgame|report|builds|players|player-result|profile|tools|automation (?:ack|confirmed|reject|unknown|stale|instant|late|ban|chat|honor-lost|lobby-lost)) '+
-                'frame\.ppm --dpi=(?:100|125|150|200)(?: --minimum)?(?: --measure)?(?: --opengl)?$') -or
+            if (($options -join ' ') -cnotmatch ('^--capture-(?:layout|history|waiting|loading|empty|failed|detail-failed|detail|launch|settings|privacy|save-error|game|draft|postgame|report|builds|build-review|players|player-result|profile|tools|automation (?:ack|confirmed|reject|unknown|stale|instant|late|ban|chat|honor-lost|lobby-lost)) '+
+                'frame\.ppm --dpi=(?:100|125|150|175|200)(?: --minimum)?(?: --measure)?(?: --opengl)?$') -or
                 ($backend -ceq 'gl') -ne ('--opengl' -cin $options) -or
                 ($case.measure -and ($case.page -cne 'layout' -or $case.minimum))) { $valid=$false }
         }
         Confirm-Control "fixed capture-only arguments $backend" $valid
     }
-    foreach ($scale in 100,125,150,200) {
-        Confirm-Control "minimum layout $scale" (@($cases|Where-Object { $_.minimum -and $_.dpi -eq $scale }).Count -eq 7)
+    foreach ($scale in 100,125,150,175,200) {
+        $pages=@($cases|Where-Object { $_.minimum -and $_.dpi -eq $scale }|ForEach-Object { $_.page })
+        Confirm-Control "minimum layout $scale" (($pages -join ',') -ceq 'layout,game,draft,settings,detail,save-error,player-result,build-review')
     }
     $sample="$ev/sample.txt"
     $example='Synthetic samples ready_us=400 startup_cpu_us=80 submissions=120 submit_us=40 redraw_cpu_us=20 working_before=200 working_after=300 peak=500'

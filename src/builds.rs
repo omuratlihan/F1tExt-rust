@@ -50,6 +50,32 @@ pub fn account(lcu: &mut Lcu, generation: u64) -> Result<u64> {
 pub fn endpoint(id: u64) -> String {
     format!("/lol-item-sets/v1/item-sets/{id}/sets")
 }
+
+// The PUT replaces the collection. A repeated UID must never remove two
+// entries for one confirmed selection. Check the snapshot and fresh reply
+// before modifying the payload, including for "delete imported".
+fn check_set_targets(lists: &Lists, data: &Value, targets: &HashSet<String>) -> Result<()> {
+    let rows = data["itemSets"]
+        .as_array()
+        .ok_or("Invalid item-set collection")?;
+    for uid in targets {
+        let mut shown = lists.sets.iter().filter(|(id, _)| id == uid);
+        let mut current = rows.iter().filter(|row| row["uid"].as_str() == Some(uid));
+        if uid.trim().is_empty()
+            || !matches!((shown.next(), current.next()),
+                (Some((_, title)), Some(row)) if row["title"].as_str() == Some(title))
+            || shown.next().is_some()
+            || current.next().is_some()
+        {
+            return Err(
+                "Item sets changed or have ambiguous IDs. Refresh the lists before deleting."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn remove_sets(data: &mut Value, selected: &HashSet<String>) -> Result<usize> {
     let sets = data["itemSets"]
         .as_array_mut()
@@ -62,6 +88,13 @@ fn remove_sets(data: &mut Value, selected: &HashSet<String>) -> Result<usize> {
     });
     Ok(previous - sets.len())
 }
+fn page_id(page: &Value) -> Option<u64> {
+    page["id"]
+        .as_u64()
+        .or_else(|| page["id"].as_str()?.parse().ok())
+        .filter(|id| *id > 0)
+}
+
 fn allowed_pages(data: &Value) -> Result<impl Iterator<Item = (u64, &str)>> {
     Ok(data
         .as_array()
@@ -71,12 +104,23 @@ fn allowed_pages(data: &Value) -> Result<impl Iterator<Item = (u64, &str)>> {
             if p["isDeletable"].as_bool() != Some(true) {
                 return None;
             }
-            let id = p["id"]
-                .as_u64()
-                .or_else(|| p["id"].as_str()?.parse().ok())?;
-            (id > 0).then(|| (id, p["name"].as_str().unwrap_or("-")))
+            Some((page_id(p)?, p["name"].as_str().unwrap_or("-")))
         }))
 }
+
+fn confirmed_page(lists: &Lists, pages: &Value, id: u64, name: &str) -> bool {
+    let mut shown = lists.runes.iter().filter(|(original, _)| *original == id);
+    let Some(rows) = pages.as_array() else {
+        return false;
+    };
+    let mut current = rows.iter().filter(|row| page_id(row) == Some(id));
+    let deletable = |row: &Value| row["isDeletable"] == true && row["name"].as_str() == Some(name);
+    shown.next().is_some_and(|(_, label)| label == name)
+        && shown.all(|(_, label)| label == name)
+        && current.next().is_some_and(deletable)
+        && current.all(deletable)
+}
+
 pub fn run(lcu: &mut Lcu, generation: u64, lists: &mut Lists, action: Action) -> Result<()> {
     let id = account(lcu, generation)?;
     if !matches!(action, Action::Refresh) && lists.account != id {
@@ -96,6 +140,7 @@ pub fn run(lcu: &mut Lcu, generation: u64, lists: &mut Lists, action: Action) ->
             selected.retain(|id| imported_set(id));
         }
         let mut data = lcu.get(generation, &path)?;
+        check_set_targets(lists, &data, &selected)?;
         let count = remove_sets(&mut data, &selected)?;
         if count > 0 {
             lcu.request(generation, Method::PUT, &path, Some(&data))?;
@@ -103,7 +148,7 @@ pub fn run(lcu: &mut Lcu, generation: u64, lists: &mut Lists, action: Action) ->
         notices.push(if count == 0 {
             "No matching item sets".into()
         } else {
-            format!("Item-set removal acknowledged for {count} sets")
+            format!("Item sets acknowledged for removal: {count}")
         });
         lists.notice = notices.join(" | ");
     }
@@ -115,12 +160,9 @@ pub fn run(lcu: &mut Lcu, generation: u64, lists: &mut Lists, action: Action) ->
         for (id, name) in allowed_pages(&pages)?
             .filter(|(id, name)| selected.contains(id) && (!imported || imported_rune(name)))
         {
-            if !lists
-                .runes
-                .iter()
-                .any(|(original, label)| *original == id && label == name)
-                || !attempted.insert(id)
-            {
+            // Equal duplicate rows still produce a single request. Any
+            // conflicting name or built-in flag makes this ID ambiguous.
+            if !confirmed_page(lists, &pages, id, name) || !attempted.insert(id) {
                 continue;
             }
             match lcu.request(generation, Method::DELETE, &format!("{PAGES}/{id}"), None) {
@@ -180,16 +222,114 @@ pub fn run(lcu: &mut Lcu, generation: u64, lists: &mut Lists, action: Action) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lcu::MockRequest;
     use serde_json::json;
-    #[test]
-    fn unknown_rune_removal_stops_the_batch_and_keeps_the_last_complete_lists() {
-        use crate::lcu::MockRequest;
-        let get = |endpoint, value| MockRequest {
+
+    const SETS: &str = "/lol-item-sets/v1/item-sets/7/sets";
+    fn get(endpoint: &'static str, value: Value) -> MockRequest {
+        MockRequest {
             method: Method::GET,
             endpoint,
             body: None,
             result: Ok(value),
+        }
+    }
+
+    fn login() -> MockRequest {
+        get("/lol-login/v1/session", json!({"summonerId":7}))
+    }
+
+    #[test]
+    fn item_set_delete_rejects_stale_or_duplicate_identity_before_any_write() {
+        let selected = json!({"uid":"F1tExt-a","title":"Shown"});
+        for (known, live) in [
+            (vec!["Shown"], json!([{"uid":"F1tExt-a","title":"Changed"}])),
+            (vec!["Shown"], json!([])),
+            (vec!["Shown"], json!([selected, selected])),
+            (vec!["Shown", "Other"], json!([selected])),
+            (vec!["Shown"], json!([{"uid":"F1tExt-a"}])),
+        ] {
+            let mut client = Lcu::mocked([login(), get(SETS, json!({"itemSets":live}))]);
+            let mut lists = Lists {
+                account: 7,
+                sets: known
+                    .into_iter()
+                    .map(|label| ("F1tExt-a".into(), label.into()))
+                    .collect(),
+                ..Default::default()
+            };
+            let action = Action::DeleteImported(["F1tExt-a".into()].into(), [3].into());
+            assert!(
+                run(&mut client, 1, &mut lists, action)
+                    .unwrap_err()
+                    .contains("Refresh")
+            );
+            client.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn confirmed_set_removal_preserves_new_unrelated_entries_and_writes_once() {
+        let other = json!({"uid":"b","title":"New","extra":19});
+        let remaining = json!({"itemSets":[other],"timestamp":42});
+        let mut client = Lcu::mocked([
+            login(),
+            get(
+                SETS,
+                json!({"itemSets":[{"uid":"a","title":"Shown"},other],"timestamp":42}),
+            ),
+            MockRequest {
+                method: Method::PUT,
+                endpoint: SETS,
+                body: Some(remaining.clone()),
+                result: Ok(Value::Null),
+            },
+            get(SETS, remaining),
+            get(PAGES, json!([])),
+        ]);
+        let mut lists = Lists {
+            account: 7,
+            sets: vec![("a".into(), "Shown".into())],
+            ..Default::default()
         };
+        run(
+            &mut client,
+            1,
+            &mut lists,
+            Action::DeleteSets(["a".into()].into()),
+        )
+        .unwrap();
+        assert_eq!(lists.sets, [("b".to_owned(), "New".to_owned())]);
+        assert!(lists.notice.contains("acknowledged"));
+        client.assert_mock_complete();
+    }
+
+    #[test]
+    fn conflicting_page_identity_or_permissions_suppress_delete() {
+        let visible = json!({"id":2,"name":"Personal","isDeletable":true});
+        for other in [
+            json!({"id":"2","name":"Personal","isDeletable":false}),
+            json!({"id":2,"name":"Replaced","isDeletable":true}),
+        ] {
+            let mut client = Lcu::mocked([
+                login(),
+                get(PAGES, json!([visible, other])),
+                get(SETS, json!({"itemSets":[]})),
+                get(PAGES, json!([visible])),
+            ]);
+            let mut lists = Lists {
+                account: 7,
+                runes: vec![(2, "Personal".into())],
+                ..Default::default()
+            };
+            run(&mut client, 1, &mut lists, Action::DeleteRunes([2].into())).unwrap();
+            assert!(lists.notice.contains("0/1") && lists.notice.contains("skipped"));
+            client.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn unknown_rune_removal_stops_the_batch_and_keeps_the_last_complete_lists() {
         let mut lcu = Lcu::mocked([
             get("/lol-login/v1/session", json!({"summonerId":7})),
             get(
