@@ -159,6 +159,9 @@ pub(crate) fn resolve_name(lcu: &mut Lcu, generation: u64, puuid: &str) -> Optio
             &format!("/lol-summoner/v1/summoners-by-puuid-cached/{puuid}"),
         )
         .ok()?;
+    if profile.get("nameVisibilityType").is_some() && profile["nameVisibilityType"] != "VISIBLE" {
+        return None;
+    }
     let name = riot_id(&profile);
     (!name.is_empty()).then_some(name)
 }

@@ -1329,6 +1329,8 @@ fn champion_distance(left: &str, right: &str) -> usize {
 
 #[derive(Default)]
 pub struct View {
+    #[cfg(test)]
+    page_scroll: (f32, f32),
     // Only the normal application may launch an external process from the UI.
     pub live: bool,
     pub preview_report: bool,

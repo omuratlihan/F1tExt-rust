@@ -363,7 +363,7 @@ fn run_window(
     let proxy = loop_.create_proxy();
     let mut window_test =
         matches!(mode, WindowMode::WindowTest { .. }).then(window_fixture::Fixture::default);
-    let trace_input = (offline || window_test.is_some())
+    let trace_input = (offline || window_test.is_some() || stats_test)
         && std::env::var("F1T_FIXTURE_TRACE").as_deref() == Ok("1");
     let _offline_worker = matches!(mode, WindowMode::WindowTest { active: true })
         .then(|| window_fixture::Worker::start(proxy.clone()));
@@ -599,6 +599,7 @@ fn run_window(
                             | StatsEvent::MatchRead(_, next, status) => (next, status),
                             StatsEvent::Stopped => {
                                 pending_report = None;
+                                model.draft.forget_team();
                                 view.stop_availability("Stats worker unavailable");
                                 error = "Stats worker unavailable. Check the client before repeating a pending action.".into();
                                 window.request_redraw();
@@ -794,6 +795,7 @@ fn run_window(
                         return;
                     }
                 };
+                next.guard_scout_result(&model);
                 let connection_changed = model.generation != next.generation
                     || model.connected != next.connected
                     || model.player.puuid != next.player.puuid;
@@ -955,27 +957,7 @@ fn run_window(
                     if loading.is_some() && ui.is_key_pressed_no_repeat(imgui::Key::Enter) {
                         let _ = release.try_send(());
                     }
-                    submitted = ui
-                        .window("Offline Stats")
-                        .position([0., 0.], imgui::Condition::Always)
-                        .size(ui.io().display_size, imgui::Condition::Always)
-                        .build(|| {
-                            let action = if history_test {
-                                "Load history or select a row"
-                            } else {
-                                "Refresh ranked"
-                            };
-                            ui.text(format!("{} | {action}, then press Enter", model.player.name));
-                            view.stats_page(ui, &model, loading, &error)
-                        })
-                        .flatten()
-                        .filter(|job| {
-                            if history_test {
-                                matches!(job, Job::History | Job::Detail(_))
-                            } else {
-                                matches!(job, Job::Rank) && model.ranks.is_empty()
-                            }
-                        });
+                    submitted = view.offline_stats_page(ui, &model, loading, &error, history_test);
                 } else {
                     let help = counter_status.as_deref().or(patch_test.then_some(
                         "The first patch request fails. Press Enter during the retry to deliver a fixture response."
@@ -1386,6 +1368,50 @@ fn stats_fixture_rejects_malformed_or_combined_modes_before_live_dispatch() {
     }
 }
 
+// Only these combinations may fall through the offline fixture dispatch.
+// A malformed fixture flag must never open a live window or run a probe.
+fn valid_client_arguments(args: &[String]) -> bool {
+    matches!(args, [arg] if matches!(arg.as_str(),
+        "--probe" | "--counter-probe" | "--process-probe" | "--private-room-smoke"))
+        || args.iter().all(|arg| {
+            matches!(
+                arg.as_str(),
+                "--opengl" | "--continuous" | "--no-font-cache" | "--smoke"
+            )
+        })
+}
+
+#[test]
+fn unexpected_fixture_arguments_cannot_fall_through_to_client_startup() {
+    let accepted = |args: &[&str]| {
+        valid_client_arguments(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    };
+    assert!(accepted(&[]));
+    assert!(accepted(&["--opengl", "--continuous", "--no-font-cache"]));
+    assert!(accepted(&["--smoke", "--opengl"]));
+    for flag in [
+        "--probe",
+        "--counter-probe",
+        "--process-probe",
+        "--private-room-smoke",
+    ] {
+        assert!(accepted(&[flag]));
+        assert!(!accepted(&[flag, "--typo"]));
+        assert!(!accepted(&["--window-test=idle", flag]));
+    }
+    for flag in [
+        "--window-test=idle",
+        "--BOT-test",
+        "--patch-test=1",
+        "--preferences-tes",
+        "--layot",
+        "",
+    ] {
+        assert!(!accepted(&[flag]));
+        assert!(!accepted(&["--smoke", flag, "--opengl"]));
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if !args.is_empty() {
@@ -1501,6 +1527,8 @@ fn main() {
                 false,
             )
         }
+    } else if !valid_client_arguments(&args) {
+        Err("Unknown or incompatible arguments. No client was started.".into())
     } else if args.iter().any(|arg| arg == "--private-room-smoke") {
         private_room::smoke().map_err(Into::into)
     } else if args.iter().any(|arg| arg == "--counter-probe") {

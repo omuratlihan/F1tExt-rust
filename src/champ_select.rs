@@ -4,6 +4,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -85,6 +86,8 @@ impl Swap {
 #[derive(Clone, Default, PartialEq)]
 pub struct Panel {
     pub game: Option<u64>,
+    pub roster: Option<Arc<Roster>>,
+    pub scout_result: String,
     pub active: bool,
     pub phase: String,
     pub bench: Vec<(u64, String)>,
@@ -104,6 +107,80 @@ pub struct Panel {
     pub deadline: Option<Instant>,
     pub champions: std::sync::Arc<[(u64, String)]>,
     pub owned: Option<std::sync::Arc<[(u64, String)]>>,
+}
+
+// Capture only identities the current session explicitly exposes. A visible
+// name, a cached profile or the same cell number alone cannot identify a draft.
+#[derive(PartialEq)]
+pub struct Roster {
+    game: u64,
+    visible: Vec<VisibleMember>,
+}
+
+#[derive(PartialEq)]
+struct VisibleMember {
+    cell: u64,
+    puuid: Option<String>,
+    summoner: Option<u64>,
+    name: Option<String>,
+}
+
+impl Roster {
+    pub fn from_session(session: &Value) -> Option<Arc<Self>> {
+        let game = id(&session["gameId"]).filter(|id| *id > 0)?;
+        let mut visible = Vec::new();
+        let mut cells = HashSet::new();
+        for member in session["myTeam"].as_array()? {
+            // A hidden row can contradict a visible one in the same cell.
+            let cell = id(&member["cellId"])?;
+            if !cells.insert(cell) {
+                return None;
+            }
+            if !identity_visible(member) {
+                continue;
+            }
+            visible.push(VisibleMember {
+                cell,
+                puuid: visible_puuid(member).map(str::to_owned),
+                summoner: id(&member["summonerId"]),
+                name: display_name(member),
+            });
+        }
+        visible.sort_by_key(|row| row.cell);
+        Some(Arc::new(Self { game, visible }))
+    }
+
+    fn checked_session(&self, lcu: &mut Lcu, generation: u64) -> Result<Value> {
+        let current = session(lcu, generation)?;
+        if Self::from_session(&current).as_deref() != Some(self) {
+            return Err("Draft or visible players changed. Review the team again.".into());
+        }
+        Ok(current)
+    }
+}
+
+impl Panel {
+    pub fn forget_team(&mut self) {
+        self.roster = None;
+        self.scout_result.clear();
+        for member in &mut self.teammates {
+            member.name = format!("Teammate {}", member.cell.saturating_add(1));
+        }
+    }
+
+    pub fn lookup_roster(&self) -> Option<&Arc<Roster>> {
+        self.roster.as_ref().filter(|r| {
+            self.phase == "ChampSelect" && self.game == Some(r.game) && !r.visible.is_empty()
+        })
+    }
+
+    pub fn retain_scout_from(&mut self, previous: &Self) {
+        if self.lookup_roster().is_some() && self.lookup_roster() == previous.lookup_roster() {
+            self.scout_result.clone_from(&previous.scout_result);
+        } else {
+            self.scout_result.clear();
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -243,11 +320,15 @@ fn panel(
         .iter()
         .find(|member| id(&member["cellId"]) == local)
         .and_then(selected_champion);
+    let roster = Roster::from_session(session);
     let teammates: Vec<_> = team
         .iter()
         .filter_map(|member| {
             let cell = id(&member["cellId"]).filter(|cell| Some(*cell) != local)?;
-            let display = player_name(member).unwrap_or_else(|| format!("Teammate {}", cell + 1));
+            let display = roster
+                .as_ref()
+                .and_then(|_| player_name(member))
+                .unwrap_or_else(|| format!("Teammate {}", cell.saturating_add(1)));
             Some(Teammate {
                 cell,
                 name: display,
@@ -309,6 +390,8 @@ fn panel(
     };
     Panel {
         game: id(&session["gameId"]),
+        roster,
+        scout_result: String::new(),
         active: true,
         phase: "ChampSelect".into(),
         bench_enabled: session["benchEnabled"] == true || !bench.is_empty(),
@@ -1034,8 +1117,14 @@ pub fn session(lcu: &mut Lcu, generation: u64) -> Result<Value> {
     lcu.get(generation, SESSION)
 }
 
-fn visible_riot_id(member: &Value) -> Option<(&str, &str)> {
-    if member["nameVisibilityType"] == "HIDDEN" {
+// A roster can carry IDs even when the client conceals the player. Only the
+// current draft row can authorize a lookup, including a hit in the name cache.
+fn identity_visible(member: &Value) -> bool {
+    member["nameVisibilityType"] == "VISIBLE"
+}
+
+fn riot_id_fields(member: &Value) -> Option<(&str, &str)> {
+    if member.get("nameVisibilityType").is_some() && !identity_visible(member) {
         return None;
     }
     let name = member["gameName"]
@@ -1048,10 +1137,10 @@ fn visible_riot_id(member: &Value) -> Option<(&str, &str)> {
 }
 
 fn display_name(member: &Value) -> Option<String> {
-    if member["nameVisibilityType"] == "HIDDEN" {
+    if !identity_visible(member) {
         return None;
     }
-    if let Some((name, tag)) = visible_riot_id(member) {
+    if let Some((name, tag)) = riot_id_fields(member) {
         return Some(format!("{name}#{tag}"));
     }
     ["gameName", "summonerName"]
@@ -1061,7 +1150,7 @@ fn display_name(member: &Value) -> Option<String> {
 }
 
 fn visible_puuid(member: &Value) -> Option<&str> {
-    if member["nameVisibilityType"] == "HIDDEN" {
+    if !identity_visible(member) {
         return None;
     }
     member["puuid"].as_str().filter(|puuid| {
@@ -1072,8 +1161,13 @@ fn visible_puuid(member: &Value) -> Option<&str> {
     })
 }
 
-pub fn scout(lcu: &mut Lcu, generation: u64, names: &HashMap<u64, String>) -> Result<String> {
-    let session = session(lcu, generation)?;
+pub fn scout(
+    lcu: &mut Lcu,
+    generation: u64,
+    names: &HashMap<u64, String>,
+    roster: &Roster,
+) -> Result<String> {
+    let session = roster.checked_session(lcu, generation)?;
     let mut report = Vec::new();
     for member in list(&session["myTeam"]) {
         let puuid = visible_puuid(member);
@@ -1084,7 +1178,12 @@ pub fn scout(lcu: &mut Lcu, generation: u64, names: &HashMap<u64, String>) -> Re
                 None => "Teammate".into(),
             });
         let Some(puuid) = puuid else {
-            report.push(format!("{name}  ->  hidden"));
+            let reason = if member["nameVisibilityType"] == "HIDDEN" {
+                "hidden"
+            } else {
+                "identity unavailable"
+            };
+            report.push(format!("{name}  ->  {reason}"));
             continue;
         };
         let route = format!("/lol-champion-mastery/v1/{puuid}/champion-mastery/top?limit=3");
@@ -1118,28 +1217,36 @@ pub fn scout(lcu: &mut Lcu, generation: u64, names: &HashMap<u64, String>) -> Re
     if report.is_empty() {
         return Err("No teammates found in champ select".into());
     }
+    if !roster.visible.is_empty() {
+        roster.checked_session(lcu, generation)?;
+    }
     Ok(report.join("\n"))
 }
 
 pub const SEARCH_SITES: [&str; 4] = ["OP.GG", "U.GG", "PORO.GG", "Porofessor.gg"];
 
-pub fn multi_search(lcu: &mut Lcu, generation: u64, site: usize) -> Result<String> {
-    let session = session(lcu, generation)?;
+fn prepare_search(
+    lcu: &mut Lcu,
+    generation: u64,
+    site: usize,
+    roster: &Roster,
+) -> Result<(reqwest::Url, usize)> {
+    let session = roster.checked_session(lcu, generation)?;
     let team = list(&session["myTeam"]);
     let mut ids = Vec::new();
     for member in team {
-        if member["nameVisibilityType"] == "HIDDEN" {
+        if !identity_visible(member) {
             continue;
         }
         let mut profile = Value::Null;
-        if visible_riot_id(member).is_none()
+        if riot_id_fields(member).is_none()
             && let Some(id) = id(&member["summonerId"]).filter(|id| *id > 0)
         {
             profile = lcu
                 .get(generation, &format!("/lol-summoner/v1/summoners/{id}"))
                 .unwrap_or(Value::Null);
         }
-        if let Some((name, tag)) = visible_riot_id(member).or_else(|| visible_riot_id(&profile)) {
+        if let Some((name, tag)) = riot_id_fields(member).or_else(|| riot_id_fields(&profile)) {
             ids.push(if site == 1 {
                 format!("{name}-{tag}")
             } else {
@@ -1198,11 +1305,21 @@ pub fn multi_search(lcu: &mut Lcu, generation: u64, site: usize) -> Result<Strin
         _ => return Err("Unknown search site".into()),
     }
     .map_err(|_| "Invalid search URL")?;
+    roster.checked_session(lcu, generation)?;
+    Ok((url, ids.len()))
+}
+
+pub fn multi_search(
+    lcu: &mut Lcu,
+    generation: u64,
+    site: usize,
+    roster: &Roster,
+) -> Result<String> {
+    let (url, count) = prepare_search(lcu, generation, site, roster)?;
     crate::windows_ops::open_url(&url)?;
     Ok(format!(
-        "Opened {} for {} visible players",
-        SEARCH_SITES[site],
-        ids.len()
+        "Opened {} for {count} visible players",
+        SEARCH_SITES[site]
     ))
 }
 
@@ -1436,7 +1553,7 @@ mod tests {
         let session = json!({
             "gameId":123,
             "localPlayerCellId":0,
-            "myTeam":[{"cellId":1,"puuid":"teammate"}]
+            "myTeam":[{"cellId":1,"puuid":"teammate","nameVisibilityType":"VISIBLE"}]
         });
         let get = |endpoint, result| MockRequest {
             method: Method::GET,
@@ -1583,18 +1700,263 @@ mod tests {
         }
     }
     #[test]
+    fn draft_identity_requires_explicit_visibility_before_cache_scout_or_search() {
+        use crate::lcu::MockRequest;
+        let mut names = TeammateNames {
+            game: Some(44),
+            ..Default::default()
+        };
+        names.entries.insert(
+            "fixture".into(),
+            CachedName {
+                name: Some("Previously visible".into()),
+                attempted: Instant::now(),
+            },
+        );
+        let get = |endpoint, value| MockRequest {
+            method: Method::GET,
+            endpoint,
+            body: None,
+            result: Ok(value),
+        };
+        for visibility in [
+            None,
+            Some(Value::Null),
+            Some(json!(true)),
+            Some(json!("hidden")),
+            Some(json!("HIDDEN")),
+            Some(json!("FUTURE")),
+        ] {
+            let mut row = json!({"cellId":1,"puuid":"fixture","summonerId":15});
+            let reason = if visibility.as_ref().is_some_and(|value| value == "HIDDEN") {
+                "hidden"
+            } else {
+                "identity unavailable"
+            };
+            if let Some(value) = visibility {
+                row["nameVisibilityType"] = value;
+            }
+            let mut session = json!({"gameId":44,"localPlayerCellId":0,"myTeam":[row]});
+            let read_session = get(SESSION, session.clone());
+            session["myTeam"][0]["gameName"] = json!("Synthetic");
+            session["myTeam"][0]["tagLine"] = json!("TEST");
+            let mut lcu = Lcu::mocked([
+                get(PHASE, json!("ChampSelect")),
+                read_session,
+                get(SESSION, session.clone()),
+                get(SESSION, session),
+            ]);
+            let panel = read(&mut lcu, 1, |id| id.to_string(), &mut names).unwrap();
+            assert_eq!(panel.teammates[0].name, "Teammate 2");
+            assert!(panel.lookup_roster().is_none());
+            let roster = panel.roster.unwrap();
+            assert_eq!(
+                scout(&mut lcu, 1, &HashMap::new(), &roster).unwrap(),
+                format!("Cell 1  ->  {reason}")
+            );
+            assert_eq!(
+                prepare_search(&mut lcu, 1, 0, &roster).unwrap_err(),
+                "No visible Riot IDs to search"
+            );
+            lcu.assert_mock_complete();
+        }
+        let visible =
+            json!({"gameName":"Synthetic","tagLine":"TEST","nameVisibilityType":"VISIBLE"});
+        assert_eq!(display_name(&visible).as_deref(), Some("Synthetic#TEST"));
+    }
+
+    #[test]
+    fn ambiguous_cells_and_unidentified_games_never_resolve_player_names() {
+        let visible = json!({"cellId":1,"nameVisibilityType":"VISIBLE","puuid":"fixture"});
+        let hidden = json!({"cellId":"1","nameVisibilityType":"HIDDEN"});
+        for session in [
+            json!({"gameId":44,"myTeam":[visible,hidden]}),
+            json!({"gameId":44,"myTeam":[hidden,visible]}),
+            json!({"gameId":44,"myTeam":[visible,visible]}),
+            json!({"gameId":0,"myTeam":[visible]}),
+            json!({"myTeam":[visible]}),
+        ] {
+            let view = panel(
+                &session,
+                |_| String::new(),
+                |_| panic!("unexpected identity lookup"),
+            );
+            assert!(view.roster.is_none());
+            assert!(!view.teammates.is_empty());
+            assert!(view.teammates.iter().all(|row| row.name == "Teammate 2"));
+        }
+    }
+
+    #[test]
+    fn failed_phase_read_forgets_names_once_even_when_roster_is_missing() {
+        use crate::lcu::MockRequest;
+        for has_game in [true, false] {
+            let session = json!({"gameId":44,"myTeam":[
+                {"cellId":1,"nameVisibilityType":"VISIBLE","gameName":"Example"}
+            ]});
+            let mut stats = crate::stats::Service::default();
+            stats.reset(1, true);
+            stats.model.draft = panel(&session, |_| String::new(), display_name);
+            stats.model.draft.champions = Arc::from([(1, "Example champion".into())]);
+            if !has_game {
+                stats.model.draft.game = None;
+                stats.model.draft.roster = None;
+            }
+            let mut lcu = Lcu::mocked([0, 1].map(|_| MockRequest {
+                method: Method::GET,
+                endpoint: PHASE,
+                body: None,
+                result: Err("Unavailable".into()),
+            }));
+            let next = stats.refresh_draft(&mut lcu).unwrap();
+            assert!(next.lookup_roster().is_none());
+            assert_eq!(next.teammates[0].name, "Teammate 2");
+            assert!(stats.refresh_draft(&mut lcu).is_none());
+            lcu.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn scout_and_search_recheck_the_same_visible_roster_before_returning() {
+        use crate::lcu::MockRequest;
+        let session = json!({"gameId":44,"myTeam":[
+            {"cellId":1,"nameVisibilityType":"VISIBLE","gameName":"Example","tagLine":"TEST","puuid":"fixture"},
+            {"cellId":2,"nameVisibilityType":"HIDDEN","gameName":"Hidden","tagLine":"TEST","puuid":"other"}
+        ]});
+        let roster = Roster::from_session(&session).unwrap();
+        let get = |endpoint, payload| MockRequest {
+            method: Method::GET,
+            endpoint,
+            body: None,
+            result: Ok(payload),
+        };
+        for changed in [false, true] {
+            let mut last = session.clone();
+            if changed {
+                last["myTeam"][0]["nameVisibilityType"] = json!("HIDDEN");
+            }
+            let mut lcu = Lcu::mocked([
+                get(SESSION, session.clone()),
+                MockRequest {
+                    method: Method::POST,
+                    endpoint: "/lol-champion-mastery/v1/fixture/champion-mastery/top?limit=3",
+                    body: Some(json!({})),
+                    result: Ok(json!([])),
+                },
+                get(SESSION, last.clone()),
+                get(SESSION, session.clone()),
+                get("/riotclient/region-locale", json!({"webRegion":"test"})),
+                get(SESSION, last),
+            ]);
+            let report = scout(&mut lcu, 1, &HashMap::new(), &roster);
+            let search = prepare_search(&mut lcu, 1, 0, &roster);
+            if changed {
+                assert!(report.unwrap_err().contains("visible players changed"));
+                assert!(search.unwrap_err().contains("visible players changed"));
+            } else {
+                assert_eq!(
+                    report.unwrap(),
+                    "Example#TEST  ->  No mastery data\nCell 2  ->  hidden"
+                );
+                let (url, count) = search.unwrap();
+                assert_eq!(count, 1);
+                assert_eq!(
+                    url.as_str(),
+                    "https://op.gg/multisearch/TEST?summoners=Example%23TEST"
+                );
+            }
+            lcu.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn a_changed_draft_cannot_retain_or_restore_a_scout_report() {
+        let session = json!({"gameId":44,"localPlayerCellId":0,"myTeam":[
+            {"cellId":1,"nameVisibilityType":"VISIBLE","gameName":"Example","tagLine":"TEST","puuid":"fixture"}
+        ]});
+        let make = |s: &Value| panel(s, |_| String::new(), display_name);
+        let mut previous = crate::fixture();
+        previous.draft = make(&session);
+        previous.draft.scout_result = "Example#TEST".into();
+        let mut stable = make(&session);
+        stable.retain_scout_from(&previous.draft);
+        assert_eq!(stable.scout_result, "Example#TEST");
+        for scenario in [
+            "hidden",
+            "different player",
+            "different game",
+            "missing game",
+            "ended",
+        ] {
+            let mut next = session.clone();
+            match scenario {
+                "hidden" => next["myTeam"][0]["nameVisibilityType"] = json!("HIDDEN"),
+                "different player" => next["myTeam"][0]["puuid"] = json!("new"),
+                "different game" => next["gameId"] = json!(45),
+                "missing game" => next["gameId"] = Value::Null,
+                _ => {}
+            }
+            let mut current = previous.clone();
+            current.draft = if scenario == "ended" {
+                Panel::default()
+            } else {
+                make(&next)
+            };
+            current.draft.retain_scout_from(&previous.draft);
+            assert!(current.draft.scout_result.is_empty());
+            let mut delayed = previous.clone();
+            delayed.guard_scout_result(&current);
+            assert!(delayed.draft == current.draft);
+            let mut service = crate::stats::Service::default();
+            service.model = current;
+            let mut lcu = Lcu::mocked([]);
+            let old = previous.draft.lookup_roster().unwrap().clone();
+            for job in [
+                crate::stats::Job::Scout(old.clone()),
+                crate::stats::Job::MultiSearch(0, old),
+            ] {
+                assert!(
+                    service
+                        .run(&mut lcu, job)
+                        .unwrap_err()
+                        .contains("visible players changed")
+                );
+            }
+            lcu.assert_mock_complete();
+        }
+    }
+
+    #[test]
+    fn a_restricted_profile_cannot_supply_a_missing_visible_name() {
+        use crate::lcu::MockRequest;
+        let profile =
+            json!({"gameName":"Synthetic", "tagLine":"TEST", "nameVisibilityType":"HIDDEN"});
+        let mut client = Lcu::mocked([MockRequest {
+            method: Method::GET,
+            endpoint: "/lol-summoner/v1/summoners-by-puuid-cached/fixture",
+            body: None,
+            result: Ok(profile.clone()),
+        }]);
+        assert!(crate::game::resolve_name(&mut client, 1, "fixture").is_none());
+        assert!(riot_id_fields(&profile).is_none());
+        client.assert_mock_complete();
+    }
+
+    #[test]
     fn scout_marks_hidden_players_without_looking_up_their_puuid() {
         use crate::lcu::MockRequest;
+        let session = json!({"gameId":44,"myTeam":[{
+            "cellId":2,"nameVisibilityType":"HIDDEN","gameName":"Private","tagLine":"Tag","puuid":"hidden-id"
+        }]});
+        let roster = Roster::from_session(&session).unwrap();
         let mut lcu = Lcu::mocked([MockRequest {
             method: Method::GET,
             endpoint: SESSION,
             body: None,
-            result: Ok(json!({"myTeam":[{
-                "cellId":2,"nameVisibilityType":"HIDDEN","gameName":"Private","tagLine":"Tag","puuid":"hidden-id"
-            }]})),
+            result: Ok(session),
         }]);
         assert_eq!(
-            scout(&mut lcu, 1, &HashMap::new()).unwrap(),
+            scout(&mut lcu, 1, &HashMap::new(), &roster).unwrap(),
             "Cell 2  ->  hidden"
         );
         lcu.assert_mock_complete();

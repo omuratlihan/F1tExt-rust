@@ -144,6 +144,13 @@ pub fn draft(model: &mut Model, view: &mut ui::View) {
     model.draft.phase = "ChampSelect".into();
     model.draft.active = true;
     model.draft.game = Some(42);
+    model.draft.roster = champ_select::Roster::from_session(&serde_json::json!({
+        "gameId":42,
+        "myTeam":(0..5).map(|cell| serde_json::json!({
+            "cellId":cell, "gameName":format!("Teammate {}", cell + 1),
+            "tagLine":"TEST", "nameVisibilityType":"VISIBLE"
+        })).collect::<Vec<_>>()
+    }));
     model.draft.own_position = "BOTTOM".into();
     model.draft.enemies = vec![(22, "Ashe".into())];
     model.draft.unavailable = vec![22];

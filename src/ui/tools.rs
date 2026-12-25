@@ -257,10 +257,12 @@ impl View {
             ));
         }
         ui.same_line();
-        if ui.button("Refund last purchase...") {
+        if ui.button("Refund first listed...") {
             confirm = Some((
                 Action::Misc(Misc::Refund(model.player.puuid.clone())),
-                "Request a refund for the most recent purchase?".into(),
+                "Request a refund for the first purchase the store returns? The item and order \
+                 are unknown until after confirmation. Cancel if you need to choose a specific purchase."
+                    .into(),
             ));
         }
         ui.same_line();

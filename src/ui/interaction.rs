@@ -330,9 +330,7 @@ fn history_load_selection_and_retry_each_submit_once_and_never_on_redraw() {
 
 // Keep scripts/lib/scenarios.ps1 aligned with the actual offline fixture layouts.
 // Mouse events stay in memory. Even the bot submission uses the fixture's server.
-#[test]
-fn compact_desktop_targets_match_bot_capture_and_patch_controls() {
-    let _guard = crate::graphics::TEST_CONTEXT.lock().unwrap();
+fn desktop_context() -> Context {
     let mut ctx = Context::create();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [765., 560.];
@@ -345,6 +343,56 @@ fn compact_desktop_targets_match_bot_capture_and_patch_controls() {
         .insert(imgui::FontAtlasFlags::NO_POWER_OF_TWO_HEIGHT);
     crate::font_cache::build(&mut ctx).unwrap();
     ctx.fonts().build_rgba32_texture();
+    ctx
+}
+
+#[test]
+fn native_stats_targets_request_only_the_expected_offline_read() {
+    let _guard = crate::graphics::TEST_CONTEXT.lock().unwrap();
+    let mut ctx = desktop_context();
+    let mut model = crate::fixture();
+    model.matches.truncate(2);
+    model.ranks.clear();
+    model.mastery.clear();
+    model.restrictions.clear();
+    let mut view = View::default();
+    let mut click = |history, error, x, y, loading| {
+        ctx.io_mut().display_size = if history { [1080., 650.] } else { [785., 522.] };
+        ctx.io_mut().add_mouse_pos_event([x, y]);
+        let mut jobs = Vec::new();
+        for down in [false, false, false, true, false, false] {
+            ctx.io_mut().add_mouse_button_event(MouseButton::Left, down);
+            jobs.extend(view.offline_stats_page(ctx.frame(), &model, loading, error, history));
+            ctx.render();
+        }
+        jobs
+    };
+    for (error, offset) in [("", 0.), ("Client request timed out", 19.)] {
+        assert!(matches!(
+            click(false, error, 42., 74. + offset, None).as_slice(),
+            [Job::Rank]
+        ));
+        assert!(matches!(
+            click(true, error, 46., 119. + offset, None).as_slice(),
+            [Job::History]
+        ));
+        for (i, game) in model.matches.iter().enumerate() {
+            let jobs = click(true, error, 17., 161. + 20. * i as f32 + offset, None);
+            assert!(
+                matches!(jobs.as_slice(), [Job::Detail(id)] if *id == game.id),
+                "unexpected target for row {i}, offset {offset}"
+            );
+        }
+    }
+    assert!(click(true, "", 42., 74., None).is_empty());
+    assert!(click(false, "", 46., 119., None).is_empty());
+    assert!(click(true, "", 46., 138., Some("Loading")).is_empty());
+}
+
+#[test]
+fn compact_desktop_targets_match_bot_capture_and_patch_controls() {
+    let _guard = crate::graphics::TEST_CONTEXT.lock().unwrap();
+    let mut ctx = desktop_context();
 
     fn interact(ctx: &mut Context, point: Option<[f32; 2]>, mut draw: impl FnMut(&imgui::Ui)) {
         if let Some(pos) = point {
@@ -420,6 +468,45 @@ fn compact_desktop_targets_match_bot_capture_and_patch_controls() {
         });
     }
     assert!(matches!(view.patch, crate::patch::State::Waiting));
+}
+
+#[test]
+fn scrolling_settings_at_minimum_size_keeps_navigation_and_tab_positions() {
+    with_context(|ctx| {
+        let mut view = View::default();
+        let model = crate::fixture();
+        view.prepare_preview();
+        let draw = |ctx: &mut Context, view: &mut View| {
+            for _ in 0..6 {
+                assert!(frame(ctx, view, &model).is_none());
+            }
+        };
+        let select = |ctx: &mut Context, view: &mut View, key: Key| {
+            ctx.io_mut().add_key_event(Key::ModCtrl, true);
+            ctx.io_mut().add_key_event(key, true);
+            draw(ctx, view);
+            ctx.io_mut().add_key_event(key, false);
+            ctx.io_mut().add_key_event(Key::ModCtrl, false);
+            draw(ctx, view);
+        };
+        draw(ctx, &mut view);
+        select(ctx, &mut view, Key::Alpha6);
+        ctx.io_mut().add_mouse_pos_event([390., 310.]);
+        draw(ctx, &mut view);
+        let (top, limit) = view.page_scroll;
+        assert_eq!(top, 0.);
+        assert!(limit > 0.);
+        ctx.io_mut().add_mouse_wheel_event([0., -8.]);
+        draw(ctx, &mut view);
+        assert_eq!(view.page_scroll.0, limit);
+        select(ctx, &mut view, Key::Alpha4);
+        assert_eq!(view.page_scroll.0, 0.);
+        select(ctx, &mut view, Key::Alpha6);
+        assert_eq!(view.page_scroll.0, limit);
+        ctx.io_mut().add_mouse_wheel_event([0., 8.]);
+        draw(ctx, &mut view);
+        assert_eq!(view.page_scroll.0, 0.);
+    });
 }
 
 #[test]

@@ -100,6 +100,7 @@ fn phase_actions(ui: &Ui, m: &Model, view: &mut View) -> Option<Job> {
                     && *game == m.draft.game
             });
         ui.text("Dodging leaves the current draft and may incur a queue penalty.");
+        ui.text("If the normal request fails, this may also close your custom lobby.");
         let confirm = ui.button("Leave draft");
         ui.same_line();
         if cancel(ui) || !current {
@@ -131,12 +132,16 @@ fn phase_actions(ui: &Ui, m: &Model, view: &mut View) -> Option<Job> {
 }
 
 fn responses(ui: &Ui, m: &Model, view: &View, loading: Option<&str>, error: &str) {
+    let notice = if m.draft.lookup_roster().is_some() && !m.draft.scout_result.is_empty() {
+        &m.draft.scout_result
+    } else {
+        &m.game.notice
+    };
     if let Some(label) = loading {
         ui.text_colored(palette::PENDING, label);
     } else if !error.is_empty() {
         status(ui, error);
-    } else if !m.game.notice.is_empty() {
-        let notice = &m.game.notice;
+    } else if !notice.is_empty() {
         if notice.contains('\n') || ui.calc_text_size(notice)[0] > ui.content_region_avail()[0] {
             let mut text = notice.clone();
             let h = ui.text_line_height_with_spacing() * 4.;
@@ -366,15 +371,27 @@ fn draft(ui: &Ui, m: &Model, view: &mut View) -> Option<Job> {
     let swap = swap_controls(ui, &m.draft, &mut view.ready.draft, &mut view.bench_status);
     ui.next_column();
     section(ui, "Team lookup");
-    if ui.button("Scout team") {
-        job = Some(Job::Scout);
-    }
-    help(
-        ui,
-        "Read the most played champions of teammates visible in champion select.",
-    );
-    if ui.button("Multi-search") {
-        job = Some(Job::MultiSearch(view.prefs.multi_search));
+    let roster = m.draft.lookup_roster();
+    {
+        let _disabled = ui.begin_disabled(roster.is_none());
+        if ui.button("Scout team")
+            && let Some(team) = roster
+        {
+            job = Some(Job::Scout(team.clone()));
+        }
+        help(
+            ui,
+            if roster.is_none() {
+                "Team lookup needs an identified draft with explicitly visible players."
+            } else {
+                "Read the most played champions of visible teammates."
+            },
+        );
+        if ui.button("Multi-search")
+            && let Some(team) = roster
+        {
+            job = Some(Job::MultiSearch(view.prefs.multi_search, team.clone()));
+        }
     }
     ui.same_line();
     ui.set_next_item_width(145.);
@@ -387,7 +404,7 @@ fn draft(ui: &Ui, m: &Model, view: &mut View) -> Option<Job> {
     }
     help(
         ui,
-        "Open the selected site in your browser to look up visible teammates.",
+        "Send visible Riot IDs and the region to the selected site in your browser. The URL may stay in browser history.",
     );
     section(ui, "Champion select chat");
     let chat = &mut view.ready.draft;

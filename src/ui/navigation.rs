@@ -248,6 +248,10 @@ impl View {
                         job = ui
                             .child_window("##page")
                             .build(|| {
+                                #[cfg(test)]
+                                {
+                                    self.page_scroll = (ui.scroll_y(), ui.scroll_max_y());
+                                }
                                 if !self.saves.error.is_empty() {
                                     let _color = ui
                                         .push_style_color(StyleColor::Text, palette::STATUS_ERROR);

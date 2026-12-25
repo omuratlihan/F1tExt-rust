@@ -158,8 +158,17 @@ impl View {
                 ui.close_current_popup();
             }
         }
-        ui.spacing();
-        ui.text_disabled("Original developer · omur");
+        section(ui, "About F1tExt");
+        ui.text_disabled("Original developer · omur    © 2026 F1tExt-rust contributors");
+        ui.text_wrapped(
+            "Independent software. Riot Games does not endorse F1tExt. The views here belong to \
+             the contributors and do not represent Riot Games or its partners. Riot Games and its \
+             properties are trademarks of Riot Games, Inc.",
+        );
+        ui.text_wrapped(
+            "You can modify and redistribute F1tExt under GPL version 3. It comes without warranty. \
+             See LICENSE for the terms and THIRD-PARTY-NOTICES.txt in the package for credits.",
+        );
         action
     }
 

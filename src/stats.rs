@@ -139,6 +139,24 @@ impl Model {
     pub fn identified(&self) -> bool {
         self.connected && !self.player.puuid.trim().is_empty()
     }
+
+    // A full snapshot can also carry Scout text. Never restore an older
+    // roster over an intervening visibility change just to show a result.
+    pub fn guard_scout_result(&mut self, current: &Self) {
+        if self.draft.scout_result.is_empty() {
+            return;
+        }
+        if !self.identified()
+            || self.generation != current.generation
+            || self.player.puuid != current.player.puuid
+        {
+            self.draft.forget_team();
+        } else if self.draft.lookup_roster().is_none()
+            || self.draft.lookup_roster() != current.draft.lookup_roster()
+        {
+            self.draft.clone_from(&current.draft);
+        }
+    }
 }
 
 pub enum Job {
@@ -153,8 +171,8 @@ pub enum Job {
     AddBot(crate::private_room::AddBot),
     Game(crate::game::Action),
     Draft(crate::champ_select::Action),
-    Scout,
-    MultiSearch(usize),
+    Scout(std::sync::Arc<crate::champ_select::Roster>),
+    MultiSearch(usize, std::sync::Arc<crate::champ_select::Roster>),
     History,
     People,
     Rank,
@@ -194,8 +212,8 @@ impl Job {
             Self::Game(_) => "Waiting for lobby...",
             Self::Draft(crate::champ_select::Action::Dodge(_)) => "Dodging...",
             Self::Draft(_) => "Waiting for champ select...",
-            Self::Scout => "Reading teammate mastery...",
-            Self::MultiSearch(_) => "Preparing search...",
+            Self::Scout(_) => "Reading teammate mastery...",
+            Self::MultiSearch(..) => "Preparing search...",
             Self::History => "Loading match history...",
             Self::People => "Loading players...",
             Self::Rank => "Loading ranked stats...",
@@ -741,7 +759,7 @@ impl Service {
     pub fn refresh_draft(&mut self, lcu: &mut Lcu) -> Option<crate::champ_select::Panel> {
         let before = self.model.draft.champions.is_empty();
         self.load_champion_catalog(lcu);
-        let mut next = crate::champ_select::read(
+        let next = crate::champ_select::read(
             lcu,
             self.model.generation,
             |id| {
@@ -751,8 +769,19 @@ impl Service {
                     .unwrap_or_else(|| format!("#{id}"))
             },
             &mut self.teammate_names,
-        )
-        .ok()?;
+        );
+        let mut next = match next {
+            Ok(next) => next,
+            Err(_) => {
+                let mut redacted = self.model.draft.clone();
+                redacted.forget_team();
+                if redacted == self.model.draft {
+                    return None;
+                }
+                self.model.draft.clone_from(&redacted);
+                return Some(redacted);
+            }
+        };
         next.champions = self.model.draft.champions.clone();
         next.owned = self
             .model
@@ -761,6 +790,7 @@ impl Service {
             .clone()
             .or_else(|| crate::champ_select::owned_champions(lcu, self.model.generation).ok());
         let previous = &self.model.draft;
+        next.retain_scout_from(previous);
         if previous.game == next.game
             && previous.turn == next.turn
             && previous.timer_phase == next.timer_phase
@@ -790,9 +820,21 @@ impl Service {
         let g = self.model.generation;
         if matches!(
             job,
-            Job::Draft(_) | Job::Scout | Job::MultiSearch(_) | Job::Game(_)
+            Job::Draft(_)
+                | Job::Scout(_)
+                | Job::MultiSearch(..)
+                | Job::Game(_)
+                | Job::CreateRoom(_)
+                | Job::LoadBots
+                | Job::AddBot(_)
         ) {
             self.model.game.notice.clear();
+            self.model.draft.scout_result.clear();
+        }
+        if let Job::Scout(roster) | Job::MultiSearch(_, roster) = &job
+            && self.model.draft.lookup_roster() != Some(roster)
+        {
+            return Err("Draft or visible players changed. Review the team again.".into());
         }
         match job {
             Job::Reports(action) => {
@@ -911,15 +953,17 @@ impl Service {
                 )?;
                 self.refresh_draft(lcu);
             }
-            Job::Scout => {
+            Job::Scout(roster) => {
                 self.load_champions(lcu);
-                self.model.game.notice = crate::champ_select::scout(lcu, g, &self.names)?;
+                self.model.draft.scout_result =
+                    crate::champ_select::scout(lcu, g, &self.names, &roster)
+                        .inspect_err(|_| self.model.draft.forget_team())?;
             }
-            Job::MultiSearch(site) => {
-                self.model.game.notice = crate::champ_select::multi_search(lcu, g, site)?;
+            Job::MultiSearch(site, roster) => {
+                self.model.game.notice = crate::champ_select::multi_search(lcu, g, site, &roster)
+                    .inspect_err(|_| self.model.draft.forget_team())?;
             }
             Job::CreateRoom(_) | Job::LoadBots => {
-                self.model.game.notice.clear();
                 self.model.game.bots = Default::default();
                 let room = if let Job::CreateRoom(mode) = job {
                     Some(Room::create(lcu, g, mode, false)?)
@@ -942,7 +986,6 @@ impl Service {
                     })?;
             }
             Job::AddBot(choice) => {
-                self.model.game.notice.clear();
                 self.model.game.bots.submit(
                     g,
                     &self.names,

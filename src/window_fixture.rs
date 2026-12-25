@@ -69,7 +69,7 @@ impl Drop for Worker {
     }
 }
 
-// Record only pointer state and the specific navigation key under test.
+// Record only pointer state and the specific navigation keys under test.
 // This must never run for a live client or a normal preferences window.
 pub fn trace_event(event: &WindowEvent, start: Instant) {
     let us = start.elapsed().as_micros();
@@ -85,6 +85,11 @@ pub fn trace_event(event: &WindowEvent, start: Instant) {
             ..
         } => {
             println!("event=button us={us} down={}", state.is_pressed());
+        }
+        WindowEvent::KeyboardInput { event, .. }
+            if event.logical_key == Key::Named(NamedKey::Enter) =>
+        {
+            println!("event=enter us={us} down={}", event.state.is_pressed());
         }
         WindowEvent::KeyboardInput { event, .. }
             if event.logical_key == Key::Named(NamedKey::Escape) =>

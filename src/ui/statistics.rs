@@ -114,6 +114,40 @@ fn detail_retry(history: &Snapshot<'_>) -> Option<(usize, u64)> {
 }
 
 impl View {
+    // Use the same layout and job allowlist in the native and in-memory fixtures.
+    pub fn offline_stats_page(
+        &mut self,
+        ui: &Ui,
+        model: &Model,
+        loading: Option<&str>,
+        error: &str,
+        history: bool,
+    ) -> Option<Job> {
+        ui.window("Offline Stats")
+            .position([0., 0.], imgui::Condition::Always)
+            .size(ui.io().display_size, imgui::Condition::Always)
+            .build(|| {
+                let action = if history {
+                    "Load history or select a row"
+                } else {
+                    "Load ranked"
+                };
+                ui.text(format!(
+                    "{} | {action}, then press Enter",
+                    model.player.name
+                ));
+                self.stats_page(ui, model, loading, error)
+            })
+            .flatten()
+            .filter(|job| {
+                if history {
+                    matches!(job, Job::History | Job::Detail(_))
+                } else {
+                    matches!(job, Job::Rank) && model.ranks.is_empty()
+                }
+            })
+    }
+
     pub fn stats_page(
         &mut self,
         ui: &Ui,
