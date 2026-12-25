@@ -266,7 +266,7 @@ function Get-CargoRoot {
 function Get-PrivateBuildFlags([string]$buildTarget) {
     # Encoded flags take precedence over .cargo/config.toml. Retain its required static CRT.
     # rustc matches literal separators and uses the last matching prefix.
-    $flags=@('-C','target-feature=+crt-static','-C','link-arg=/PDBALTPATH:%_PDB%')
+    $flags=@('-C','target-feature=+crt-static','-C','link-arg=/PDBALTPATH:%_PDB%','-C','link-arg=/Brepro')
     $cargo=Get-CargoRoot
     # A private Cargo home may be inside the checkout. Apply the most
     # specific mapping last so its cache path never survives under /src.

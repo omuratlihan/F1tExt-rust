@@ -57,7 +57,7 @@ The last column identifies additional concerns before any public use.
 | [Honor](../src/honor.rs) and [postgame](../src/postgame.rs) | Read ballot and phase. Write votes, vote completion, skip, dismiss or play again. Some are automatic. | Withhold automated voting and progression. An empty terminal ballot alone cannot prove a vote was accepted. |
 | [Report review](../src/reports.rs) | Read prior match and reported-player state. Write manually selected intentional-feeding reports after statistical screening. | Withhold. Statistics alone cannot establish intent. Review risk of abusive or erroneous reports. |
 | [Builds and runes](../src/builds.rs) | Read item sets and rune pages. Write set replacements and page deletions, including bulk and prefix-based selection. | Review destructive writes and recovery. A prefix can match a manually named page. |
-| [Social actions](../src/stats.rs) and [bulk tools](../src/misc.rs) | Write friend, block and invitation actions, bulk friend-request handling and group removals. | Review consent and identity checks. Withhold bulk operations pending explicit approval. |
+| [Social actions](../src/stats.rs) and [bulk tools](../src/misc.rs) | Write friend, block and invitation actions, bulk friend-request handling and removal of all friends in a selected folder. | Review consent and identity checks. Withhold bulk operations pending explicit approval. |
 | [Profile](../src/controls.rs) | Write presence, status, chat connection, appearance, badges, challenge values and displayed rank. | Withhold unapproved display overrides. Displayed values can mislead and do not change competitive rank. |
 | [Loot, rewards, Riot ID and refund](../src/misc.rs) | Write disenchant recipes, reward claims and alias changes. Read a store authorization and purchase history. External authenticated refund POST for the first listed transaction. | Withhold. High-impact changes include consumption, account identity and purchases. First listed need not mean most recent. Require an exact item review before any proposed rollout. |
 | [Account help](../src/ui/tools.rs) | External browser handoff to Riot authentication for player support. | Verify the intended destination and authorization flow. Never collect sign-in details in F1tExt. |
@@ -124,7 +124,7 @@ executable, the maintainer and license reviewer should check the following.
 [Local verification](local-verification.md#private-archive-verification) can
 verify two separate archives. One includes the sealed executable, instructions,
 notices and file inventory. The other stages project inputs and selected
-instructions, compiled crate archives, native sources and recipes and the
+instructions, locked archives for the Windows dependency graph, native sources and recipes and the
 matching Rust library source for review. Its manifest binds each input to a
 digest. External compilers, registry metadata, SDK and a reviewed vcpkg
 checkout are still needed. A ZIP round trip alone cannot establish license

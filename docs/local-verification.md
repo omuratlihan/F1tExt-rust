@@ -189,6 +189,12 @@ path. Core verifies those compile inputs. It scans the release binary for
 private roots and credential patterns as UTF-8 and both UTF-16LE alignments.
 More specific source paths take precedence when the Cargo cache or target
 directory is inside the checkout.
+The verified profile passes `/Brepro` to the pinned MSVC linker. This
+switch is absent from the tool's help output. Core requires the command
+and the [reproducible PE debug entry](https://learn.microsoft.com/en-us/windows/desktop/debug/pe-format#debug-type)
+in the x64 image. It computes size and SHA-256 from the same bytes that
+passed the scans. Treat the marker as evidence of the link mode. Compare
+a second build directly to establish equality for a given set of inputs.
 Trust in local tools, upstream crates, global Cargo
 configuration and the Windows machine is assumed. No clean-machine, air-gap or
 byte-for-byte rebuild claim follows from a pass.
@@ -307,15 +313,30 @@ Check the component checksum in the manifest against the pin in
 [the staging helper](../scripts/lib/source.ps1). The helper makes no
 downloads. Preserve upstream archives intact.
 
-The script hashes the project inputs against Core, reads selected documents
-and notices from their Git revisions and verifies compiled crate archives
-against `Cargo.lock`. Native sources, ports, triplets and build scripts are
+The script hashes the project inputs against Core and reads selected documents
+and notices from their Git revisions. It runs locked, offline `cargo metadata`
+for the verified Windows target with the Core toolchain and a separate target
+directory. Every compiled package must appear in the graph. Resolution can
+also require archives without a compiler artifact. For example, `cc` pulled in
+`jobserver` and `getrandom` on the reviewed lock. The script checks all these
+archives against `Cargo.lock` and lists the resolution-only packages separately.
+Native sources, ports, triplets and build scripts are
 checked against SPDX and ABI records. It scans decoded manifest metadata
 and reads every ZIP entry back in order to compare its bytes. Third-party
 source contents still require review. Staging excludes the build toolchain,
 registry index and full vcpkg checkout. Follow the
 [distribution checklist](release-review.md#distribution-review) before
 offering any source or binary package.
+
+To check the source independently, compare the archive to its original
+receipt and regenerate the allowlist before writing any files. Use fresh
+directories for the project, Cargo home, target and temporary files.
+Populate the approved crates.io index separately and use only the verified
+staged crate archives. With the original toolchain, native installation,
+source mappings and link flags, repeat the locked offline release build.
+Check all compiler inputs, native command records, the private path scan
+and the final byte digest against Core. Do not substitute the rebuilt
+executable for the sealed, tested copy.
 
 The [integration note](phase2ea-integration.md) records a historical hosted
 pass. The [manual contract](ci/local-draft-contract.md) requires a fresh

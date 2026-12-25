@@ -1,17 +1,23 @@
 # Private inventory of inputs Cargo actually compiled, including build-time
 # crates. Read only hash-matched archives. Never extract archive-provided paths.
-function Get-CompiledCrates([string]$log,[string]$lockHash,[string]$logHash) {
+function Get-LockedChecksums([string]$lockHash) {
     $lock=[IO.File]::ReadAllBytes("$Repo/Cargo.lock")
     if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($lock)) -cne $lockHash) {
         throw 'Cargo lock changed during inventory'
     }
-    $checksums=@{}
+    $checksums=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $registry='registry+https://github.com/rust-lang/crates.io-index'
     $pattern='^name = "([A-Za-z0-9_-]+)"\r?\nversion = "([A-Za-z0-9.+-]+)"\r?\nsource = "'+
         [regex]::Escape($registry)+'"\r?\nchecksum = "([0-9a-f]{64})"'
     foreach ($block in $Utf8.GetString($lock) -csplit '(?m)^\[\[package\]\]\r?\n') {
         if ($block -cmatch $pattern) { $checksums.Add("$($Matches[1])@$($Matches[2])",$Matches[3].ToUpperInvariant()) }
     }
+    $checksums
+}
+
+function Get-CompiledCrates([string]$log,[string]$lockHash,[string]$logHash) {
+    $checksums=Get-LockedChecksums $lockHash
+    $registry='registry+https://github.com/rust-lang/crates.io-index'
     $compiled=[Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
     # Use one snapshot for the evidence digest and parsing. This also closes
     # the file handle before reporting any missing or untrusted input.

@@ -74,9 +74,52 @@ function Add-NativeSources($files,$native) {
     }
 }
 
-function Get-StagedSources($core) {
+# A locked build may need packages for resolution even when rustc emits no
+# artifact for them. Match the Windows metadata graph and the actual build
+# separately. Neither a different local package nor a registry mirror qualifies.
+function Get-SourceCrates($metadata,$checksums,[array]$compiled) {
+    $root=$metadata.resolve.root
+    if ($metadata.version -ne 1 -or $metadata.workspace_root -cne $Repo -or
+        $metadata.workspace_members.Count -ne 1 -or $metadata.workspace_members[0] -cne $root -or
+        $metadata.packages.Count -ne $metadata.resolve.nodes.Count -or !$compiled.Count) {
+        throw 'Unexpected source workspace'
+    }
+    $registry='registry+https://github.com/rust-lang/crates.io-index'
+    $available=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $resolved=[Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($package in $metadata.packages) {
+        if (!$available.Add($package.id)) { throw 'Duplicate source package' }
+        if ($package.id -ceq $root) {
+            if ($package.source -or $package.name -cne 'f1t-rust' -or
+                $package.manifest_path -cne "$Repo\Cargo.toml") { throw 'Unexpected local source' }
+            continue
+        }
+        $id="$($package.name)@$($package.version)"
+        if ($package.source -cne $registry -or $package.id -cne "$registry#$id" -or
+            !$checksums.ContainsKey($id) -or !$resolved.Add($id)) { throw 'Unverified registry source' }
+    }
+    $nodes=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($node in $metadata.resolve.nodes) {
+        if (!$available.Contains($node.id) -or !$nodes.Add($node.id) -or
+            !$available.IsSupersetOf([string[]]$node.dependencies)) { throw 'Incomplete source graph' }
+    }
+    if (!$nodes.Contains($root)) { throw 'Missing source root' }
+    $built=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($crate in $compiled) {
+        $id="$($crate.name)@$($crate.version)"
+        if (!$resolved.Contains($id) -or !$built.Add($id) -or
+            $crate.sha256 -cne $checksums[$id]) { throw 'Source graph omits or changes a compiler input' }
+    }
+    foreach ($id in $resolved) {
+        $name,$version=$id.Split('@')
+        [ordered]@{name=$name;version=$version;sha256=$checksums[$id];compiled=$built.Contains($id)}
+    }
+}
+
+function Get-StagedSources($core,[array]$crates) {
     if ($core.source.dirty) { throw 'Source staging requires a clean Core' }
     Assert-RustLibraryRelease $core.rust
+    if (!$crates.Count) { throw 'Missing source inventory' }
     $files=[ordered]@{}
     $tracked=(Read-Tool git.exe @('ls-files','--cached','-z')).Split([char]0)
     foreach ($key in $core.source.inputs.Keys) {
@@ -88,8 +131,6 @@ function Get-StagedSources($core) {
         if ($key -cnotin $tracked) { throw 'Missing source instructions' }
         $files.Add("project/$key",(Read-SourceText $Repo $core.source.head $key))
     }
-    $log="$Artifacts/$($core.id)/evidence/build/stdout.log"
-    $crates=Get-CompiledCrates $log $core.source.inputs['Cargo.lock'] $core.evidence['build/stdout.log']
     $cache="$(Get-CargoRoot)/registry/cache/index.crates.io-1949cf8c6b5b557f"
     Assert-PlainPath $cache
     foreach ($crate in $crates) {

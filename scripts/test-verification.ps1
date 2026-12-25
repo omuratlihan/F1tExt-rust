@@ -126,6 +126,10 @@ function Test-PrivatePaths {
     $flags=(Get-PrivateBuildFlags "$Repo\target\sample") -split [char]31
     Confirm-Control 'static runtime and private PDB location' (
         'target-feature=+crt-static' -cin $flags -and 'link-arg=/PDBALTPATH:%_PDB%' -cin $flags)
+    Confirm-Control 'request reproducible link' (@($flags -ceq 'link-arg=/Brepro').Count -eq 1)
+    Confirm-Refusal 'reject malformed reproducible image' {
+        Assert-ReproducibleLink ([byte[]](77,90))
+    } 'Invalid PE image'
     Confirm-Control 'build source mapping preserves spaces' (
         "--remap-path-prefix=$Repo=/src" -cin $flags -and "--remap-path-prefix=$Repo\target\sample=/build" -cin $flags)
     $private=[Text.Encoding]::Unicode.GetBytes("$env:USERPROFILE\synthetic")
@@ -424,7 +428,48 @@ function Test-DistributionInputs {
     } 'Invalid package run ID'
 }
 
+function Test-SourceInventory {
+    $registry='registry+https://github.com/rust-lang/crates.io-index'
+    $root=@{id='project'; name='f1t-rust'; source=$null; manifest_path="$Repo\Cargo.toml"}
+    $first=@{id="$registry#linked@1.0.0"; source=$registry; name='linked'; version='1.0.0'}
+    $second=@{id="$registry#needed@2.0.0"; source=$registry; name='needed'; version='2.0.0'}
+    $checksums=@{'linked@1.0.0'='A'*64; 'needed@2.0.0'='B'*64}
+    $compiled=@(@{name='linked';version='1.0.0';sha256='A'*64})
+    $nodes=@(
+        @{id=$root.id; dependencies=@($first.id)}
+        @{id=$first.id; dependencies=@($second.id)}
+        @{id=$second.id; dependencies=@()}
+    )
+    $metadata=@{version=1; workspace_root=$Repo; workspace_members=@($root.id)
+        packages=@($root,$second,$first); resolve=@{root=$root.id; nodes=$nodes}}
+    $crates=@(Get-SourceCrates $metadata $checksums $compiled)
+    Confirm-Control 'include resolution-only sources separately' ($crates.Count -eq 2 -and
+        $crates[0].compiled -and $crates[0].name -ceq 'linked' -and !$crates[1].compiled -and
+        $crates[1].name -ceq 'needed' -and $crates[1].sha256 -ceq ('B'*64))
+    $second.source='fixture'
+    Confirm-Refusal 'reject unapproved resolution source' {
+        Get-SourceCrates $metadata $checksums $compiled
+    } 'Unverified registry source'
+    $second.source=$registry
+    $bad=$checksums.Clone()
+    $bad.Remove('needed@2.0.0')
+    Confirm-Refusal 'reject unlocked resolution package' {
+        Get-SourceCrates $metadata $bad $compiled
+    } 'Unverified registry source'
+    $metadata.packages=@($root,$first)
+    $metadata.resolve.nodes=@($nodes[0],$nodes[1])
+    Confirm-Refusal 'reject dangling resolution dependency' {
+        Get-SourceCrates $metadata $checksums $compiled
+    } 'Incomplete source graph'
+    $metadata.packages=@($root,$second)
+    $metadata.resolve.nodes=@(@{id=$root.id;dependencies=@($second.id)},$nodes[2])
+    Confirm-Refusal 'reject missing compiled package' {
+        Get-SourceCrates $metadata $checksums $compiled
+    } 'Source graph omits or changes a compiler input'
+}
+
 function Test-SourceStaging {
+    Test-SourceInventory
     $path="$ev/source-review.zip"
     $files=[ordered]@{'project/.cargo/config.toml'=$Utf8.GetBytes('test'); 'crates/a-1.0.crate'=$Utf8.GetBytes('abcd')}
     foreach ($name in '../file','project/../../file','C:/dir/file','a\b','/absolute','a//b','x/.git/HEAD','x/con.txt','a/foo.',("a/file"+[char]10)) {

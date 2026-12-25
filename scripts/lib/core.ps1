@@ -83,6 +83,22 @@ function Assert-DistributionBytes([byte[]]$bytes,[switch]$Executable) {
     if ($Executable -and !$hasAssertion) { throw 'Missing native assertion marker' }
 }
 
+function Assert-ReproducibleLink([byte[]]$bytes) {
+    # The flag alone can be ignored by an unsupported linker. The PE marker
+    # confirms the link mode. Only an independent rebuild can show equality.
+    $stream=[IO.MemoryStream]::new($bytes,$false)
+    try {
+        $pe=[System.Reflection.PortableExecutable.PEReader]::new($stream)
+        try {
+            $entries=@($pe.ReadDebugDirectory() | Where-Object { $_.Type -eq 'Reproducible' })
+            if ($pe.PEHeaders.CoffHeader.Machine -ne 'Amd64' -or $entries.Count -ne 1) {
+                throw 'Expected one reproducible link marker in x64 executable'
+            }
+        } finally { $pe.Dispose() }
+    } catch [BadImageFormatException] { throw 'Invalid PE image' }
+    finally { $stream.Dispose() }
+}
+
 function Get-BuildRecord([string]$path,$native,[string]$targetDir) {
     Assert-CompileTrace (Read-JsonFile "$path/native-compile.json") $native
     $records = @(foreach ($line in [IO.File]::ReadLines("$path/stdout.log",$Utf8)) {
@@ -109,16 +125,20 @@ function Get-BuildRecord([string]$path,$native,[string]$targetDir) {
         [IO.Path]::GetFileName($exe) -cne 'f1t-rust.exe' -or $compile.Count -ne 1 -or
         !$compile[0].Contains("--target $Target ") -or !$compile[0].Contains("linker=$($native.bin)\link.exe") -or
         !$compile[0].Contains('link-arg=/PDBALTPATH:%_PDB%') -or
+        [regex]::Matches($compile[0],'(?:^|\s|")link-arg=/Brepro(?=\s|"|$)').Count -ne 1 -or
         [regex]::Matches($compile[0],'linker=').Count -ne 1 -or $compile[0].Contains('-crt-static') -or
         !$compile[0].Contains('target-feature=+crt-static') -or $artifact.package_id -cnotmatch '#(?:f1t-rust@)?(\d+\.\d+\.\d+)$') {
         throw 'Unexpected executable, linker, CRT or version'
     }
     $version=$Matches[1]
     Assert-SourceMappings $compile[0] $targetDir
-    Assert-DistributionBytes ([IO.File]::ReadAllBytes($exe)) -Executable
+    $image=[IO.File]::ReadAllBytes($exe)
+    Assert-ReproducibleLink $image
+    Assert-DistributionBytes $image -Executable
     [ordered]@{
-        path=$exe; version=$version; size=[IO.FileInfo]::new($exe).Length; sha256=Get-Sha $exe
-        distributionScan='PASS'; mappedPaths=$true
+        path=$exe; version=$version; size=$image.LongLength
+        sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($image))
+        distributionScan='PASS'; mappedPaths=$true; reproducibleLink=$true
         nativeSearch=$search; libraries=@($imgui[0].linked_libs)+@($app[0].linked_libs)
         flags='+crt-static'; linker="$($native.bin)\link.exe"
     }

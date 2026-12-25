@@ -31,6 +31,18 @@ results apply only to that revision. The local EXE SHA-256 was
 | --- | --- |
 | `71ae4257ff225b25efcf1e67a280df333cf40024`, tree `c4c5fc8b5a223dc64ae7609b0a49ec152bb5ac1c` | Restrict draft identities and team lookups, expire stale results, explain account actions and reject unknown arguments. Restore compact Stats fixture targets. Development debug tests passed 224, all 215 previous names retained. Strict Clippy exited 0. [Updated synthetic previews](ux/README.md#reproduction). |
 | `0623fa8cfa2f67474ce95af737fcb2b7ae14cae2`, tree `3c2aa42111cf3ea8f9405249d50081f6c8eee72c` | Strengthen desktop checks, add Stats delivery and trace-bound process measurements, verify source inputs and Rust notices, order compiler path mappings by specificity. Development tooling passed 128 including the original 85. All 95 CI simulations and the workflow validator exited 0. Optional ShellCheck and pyflakes were unavailable. |
+| `bdcbd71fd5c5c4a275c74b5e0c45fb6250413f64`, tree `4da283fc9f1f409335f05f50de0cbdb889bc6e06` | Recorded the [feature review](release-review.md). Clean local Core exited 0 with 224 tests per profile. The diagnostics simulation initially rejected a local toolchain override. With that override absent, the full wrapper exited 0 including all 24 diagnostics. The initial source ZIP failed independent offline rebuilding and was rejected. |
+
+The first source archive had all 126 compiler inputs. Cargo still needed
+`getrandom` and `jobserver` during resolution. The build exited 101 on the
+first missing archive. Adding both verified inputs in a separate diagnostic
+build reproduced the machine code, with differences in four timestamp
+fields and the CodeView identifier. Source staging now validates the full
+locked Windows graph. Core requests reproducible linking, verifies the
+PE marker and hashes the scanned bytes. Two isolated test links were
+identical. A development suite invalidated by a simultaneous policy-pin
+edit was retained. The next 135-control attempt passed. Verify the actual
+application rebuild against the final sealed digest separately.
 
 Both independent reviews closed their findings. Explicit visibility must
 precede cache use. A failed phase read must also clear stale names.
