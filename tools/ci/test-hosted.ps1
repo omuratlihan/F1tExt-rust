@@ -223,7 +223,7 @@ function Test-Prerequisites {
         $shadowed = $envLines -replace "^$var=","$var=C:\other\VC\Tools\MSVC\14.51\include;"
         Confirm-Case "shadowed $var" { Assert-VcpkgEnvironment $shadowed $windows } 'Competing vcpkg search root'
     }
-    Confirm-Case 'duplicate tooling names' { Assert-ToolingInventory (@('interference') * 36) } 'Unexpected tooling inventory'
+    Confirm-Case 'duplicate tooling names' { Assert-ToolingInventory (@('interference') * 46) } 'Unexpected tooling inventory'
     $root = New-OwnedDirectory "$ev/native"
     Confirm-Case 'empty native root' { Assert-EmptyNativeTree $root }
     foreach ($item in 'installed','packages','buildtrees') {

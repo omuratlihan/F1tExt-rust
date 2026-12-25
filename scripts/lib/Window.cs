@@ -3,6 +3,37 @@ using System;
 using System.Runtime.InteropServices;
 using System.Drawing;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
+using System.IO;
+
+// The lease must survive verifier death. Only a verified normal cleanup marks
+// the exact open file for deletion, without reopening a replaceable path.
+public static class DesktopLeaseFile {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern SafeFileHandle CreateFileW(string file, uint access, uint share,
+        IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind, ref int info, uint size);
+
+    public static FileStream Acquire(string file) {
+        // GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ, CREATE_NEW
+        var handle = CreateFileW(file, 0xC0010000, 1, IntPtr.Zero, 1, 0x80, IntPtr.Zero);
+        try {
+            if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception();
+            return new FileStream(handle, FileAccess.ReadWrite);
+        } catch {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    public static void Complete(FileStream stream) {
+        int delete = 1;
+        // FileDispositionInfo, FILE_DISPOSITION_INFO.DeleteFile
+        if (!SetFileInformationByHandle(stream.SafeFileHandle, 4, ref delete, sizeof(int)))
+            throw new System.ComponentModel.Win32Exception();
+    }
+}
 
 // A hung fixture can block the calling thread inside PrintWindow.
 public sealed class FixtureDeadline : IDisposable {
@@ -75,6 +106,10 @@ public static class DesktopState {
     Last info=new Last{cb=(uint)Marshal.SizeOf<Last>()};
     if(!GetLastInputInfo(ref info))throw new Exception("idle check");
     return info.stamp;
+ }
+ public static bool Quiet(uint stamp,long ticks){
+    long elapsed=(long)(uint)ticks-stamp;
+    return stamp!=0 && elapsed>=10000 && elapsed<int.MaxValue;
  }
  [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint th,ref Info info);
  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h,int flags);

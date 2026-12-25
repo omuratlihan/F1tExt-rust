@@ -1,4 +1,5 @@
 . "$PSScriptRoot/captures.ps1"
+. "$PSScriptRoot/lease.ps1"
 . "$PSScriptRoot/interaction.ps1"
 . "$PSScriptRoot/scenarios.ps1"
 . "$PSScriptRoot/surfaces.ps1"
@@ -88,17 +89,34 @@ function Invoke-Desktop($core,[bool]$reserved) {
     Add-Type -AssemblyName System.Drawing
     if (!('DesktopState' -as [type])) { Add-Type -Path "$PSScriptRoot/Window.cs" }
     Assert-Reserved $reserved
-    $mutex = [Threading.Mutex]::new($false,'Local\F1tExt.Local.Desktop')
-    $acquired=$false
+    $directory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'AI-Desktop-Test-Coordinator'
+    $reservationPath = "$directory/reservation.json"
+    if (!(Test-Path -LiteralPath $reservationPath -PathType Leaf)) {
+        throw 'BLOCKED independent desktop reservation missing'
+    }
+    Assert-PlainPath $directory
+    Assert-PlainPath $reservationPath
+    $bytes = [IO.File]::ReadAllBytes($reservationPath)
+    $reservationSeal = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    $reservation = ConvertFrom-Json -NoEnumerate -AsHashtable -DateKind String -InputObject ($Utf8.GetString($bytes))
+    $lease = Enter-DesktopLease $directory 'Global\AI-Desktop-Test-Coordinator' $reservation
     $context=[intptr]::Zero
     $lock=$null
     try {
-        $acquired=$mutex.WaitOne(0)
-        if (!$acquired) { throw 'BLOCKED competing desktop verifier' }
+        $run.environment = $lease.owner.environment
+        $run.reservationSeal = $reservationSeal
+        $run.lease = $lease.owner
+        $initialWindow = [DesktopState]::GetForegroundWindow()
+        Assert-DesktopAvailable
+        Assert-DesktopForeground $initialWindow $reservation.foregroundPid
         $lock=[IO.File]::OpenRead($exe)
         $context=[FixtureWindow]::SetThreadDpiAwarenessContext(-4)
         if (!$context) { throw 'BLOCKED cannot establish physical screen coordinates' }
         $inputStamp=[DesktopState]::LastInput()
+        $checkTimer=[Diagnostics.Stopwatch]::StartNew()
+        if (![DesktopState]::Quiet($inputStamp,[Environment]::TickCount64)) {
+            throw 'BLOCKED recent or ambiguous desktop input'
+        }
         Start-Sleep -Milliseconds 1500
         foreach ($driver in $Drivers) {
             try { Invoke-Driver $driver }
@@ -117,16 +135,18 @@ function Invoke-Desktop($core,[bool]$reserved) {
         if ((Get-Sha "$Artifacts/$($core.id)/receipt.json") -cne $run.coreSeal) { throw 'Core record changed' }
         Assert-DesktopEvidence $run $core
     } finally {
-        if ($context -and ![FixtureWindow]::SetThreadDpiAwarenessContext($context)) { $run.cleanup.Add('DPI restore') }
-        if ($lock) { $lock.Dispose() }
-        if ($acquired) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
+        try {
+            if ($context -and ![FixtureWindow]::SetThreadDpiAwarenessContext($context)) { $run.cleanup.Add('DPI restore') }
+            if ($lock) { $lock.Dispose() }
+        } finally { Exit-DesktopLease $lease -Interrupted:($run.cleanup.Count -gt 0) }
     }
 }
 
 function Assert-DesktopEvidence($desktop,$core) {
     $base="$Artifacts/$($desktop.id)/evidence"
-    if (!$desktop.reserved -or $desktop.coreId -cne $core.id -or $desktop.sha256 -cne $core.artifact.sha256 -or
+    if (!$desktop.reserved -or !$desktop.reservationSeal -or $desktop.environment -cnotin 'GUEST NATIVE','SANDBOX','HOST NATIVE' -or
+        $desktop.lease.environment -cne $desktop.environment -or $desktop.lease.project -cne 'F1tExt' -or
+        $desktop.coreId -cne $core.id -or $desktop.sha256 -cne $core.artifact.sha256 -or
         $desktop.sourceDigest -cne $core.source.digest -or
         $desktop.coreSeal -cne (Get-Sha "$Artifacts/$($core.id)/receipt.json") -or
         ($desktop.gates.Keys -join ',') -cne ($Drivers -join ',')) { throw 'Mismatched desktop gates' }

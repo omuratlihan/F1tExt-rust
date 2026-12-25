@@ -3890,6 +3890,7 @@ mod tests {
 
     #[test]
     fn idle_misc_draw_does_not_submit_a_foreground_job() {
+        let _guard = crate::graphics::TEST_CONTEXT.lock().unwrap();
         let mut context = imgui::Context::create();
         context.set_ini_filename(None);
         context.io_mut().display_size = [785., 522.];

@@ -94,8 +94,8 @@ function Test-Qualification {
     $changed.inputs['Cargo.lock']='changed'
     Confirm-Refusal 'stale source' { Assert-Source $source $changed } 'changed'
     Confirm-Refusal 'unreserved desktop' { Assert-Reserved $false } 'BLOCKED'
-    $inputStamp=-1
-    Confirm-Refusal 'interference' { Assert-Idle } 'BLOCKED'
+    $inputStamp=1
+    Confirm-Refusal 'interference' { Assert-Idle 2 } 'BLOCKED'
     $sample=@{seconds=30.2;expired=0;presents=0;waits=1}
     Assert-InvalidSample $sample 'simulated_zero=true sampling sample seconds' 30.2 $false
     foreach ($field in 'expired','presents') {
@@ -123,6 +123,53 @@ function Test-Qualification {
 function Read-JsonFileAfterWrite($data,[string]$path) {
     Write-Record $path $data
     Read-JsonFile $path
+}
+
+function Test-DesktopLease {
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $record = @{schema='desktop-reservation/1'; project='F1tExt'; machine=[Environment]::MachineName
+        session=[long]$session; environment='HOST NATIVE'; exclusive=$true; cooperating=$false
+        foregroundPid=[long]$PID; start=$now; expires=($now+120)}
+    Confirm-Refusal 'independent host confirmation required' { Assert-ReservationRecord $record $session $now } 'BLOCKED'
+    $record.cooperating=$true
+    $array = ConvertFrom-Json -NoEnumerate -AsHashtable -InputObject ("[" + (Get-Json $record) + "]")
+    try { Assert-ReservationRecord $array $session $now; throw 'Accepted singleton array' }
+    catch { if ($_.Exception.Message -notmatch 'BLOCKED invalid reservation root') { throw } }
+    foreach ($key in 'schema','project','machine','environment') {
+        $bad=$record.Clone()
+        $bad[$key]=$true
+        try { Assert-ReservationRecord $bad $session $now }
+        catch { if ($_.Exception.Message -match 'BLOCKED reservation requires text fields') { continue }; throw }
+        throw "Accepted malformed reservation $key"
+    }
+    Confirm-Refusal 'expired reservation' { Assert-ReservationRecord $record $session ($now+120) } 'BLOCKED'
+    Confirm-Refusal 'wrong session' { Assert-ReservationRecord $record ($session+1) $now } 'BLOCKED'
+    Confirm-Control 'recent and ambiguous input rejected' (
+        [DesktopState]::Quiet(1,20000) -and ![DesktopState]::Quiet(0,20000) -and
+        ![DesktopState]::Quiet(19999,20000) -and ![DesktopState]::Quiet(20001,20000))
+    $root=New-OwnedDirectory "$dir/lease-test"
+    $name="Local\F1tExt-$($run.id)"
+    $lease=Enter-DesktopLease $root $name $record
+    try {
+        Assert-DesktopLease $lease
+        Confirm-Refusal 'exclusive lease file' { Enter-DesktopLease $root "$name-other" $record } 'BLOCKED'
+        $lease.owner.expires=$now
+        Confirm-Refusal 'expired lease cannot drive input' { Assert-DesktopLease $lease } 'BLOCKED'
+    } finally { Exit-DesktopLease $lease }
+    Confirm-Control 'lease cleanup' (!(Test-Path -LiteralPath "$root/lease.json"))
+    $reservationPath="$root/reservation.json"
+    Write-Record $reservationPath $record
+    $reservationSeal=Get-Sha $reservationPath
+    Assert-ReservationCurrent
+    $record.exclusive=$false
+    Write-Record $reservationPath $record
+    Confirm-Refusal 'reservation revoked' { Assert-ReservationCurrent } 'BLOCKED reservation changed'
+    $record.exclusive=$true
+    $lease=Enter-DesktopLease $root $name $record
+    Exit-DesktopLease $lease -Interrupted
+    Confirm-Refusal 'unknown lease retained' { Enter-DesktopLease $root $name $record } 'BLOCKED'
+    Confirm-Control 'lease bytes unchanged' ((Get-Sha "$root/lease.json") -ceq $lease.seal)
 }
 
 function Test-Archive {
@@ -174,6 +221,7 @@ $null=Invoke-Attempt tooling 'Controlled negative suite' {
     $run.source=Get-Source
     Test-NativeRunner
     Test-Qualification
+    Test-DesktopLease
     Test-Archive
     Assert-Source $run.source (Get-Source)
     Write-Host "$($run.controls.Count) tooling controls"

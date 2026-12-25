@@ -1,4 +1,9 @@
-# Rust UI migration roadmap
+# Historical Rust migration roadmap
+
+The [current Windows program](autonomous-program.md) supersedes the proposed
+UI migration. Production keeps Dear ImGui, the Direct3D bridge and FreeType.
+The separate egui Stats branch is an experiment. The following sections
+retain the original proposals and qualification history.
 
 The target is application-owned code in Rust. Retain the services and their tests.
 Move the Windows UI to egui/eframe and retire the application's C/C++ GUI build

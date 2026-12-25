@@ -107,11 +107,11 @@ function Assert-CiHelper([string]$file,[string]$expected) {
         throw 'Unreviewed CI helper'
     }
 }
-Assert-CiHelper "$PSScriptRoot/hosted.ps1" '705AA6306E853D16447FDD898279B0A83047F9090C2AB18C5B2E96B427100BAE'
+Assert-CiHelper "$PSScriptRoot/hosted.ps1" 'CF063CB343CC2FEA30880AB7157D0DBBA8933009895CD256AF117BE72F0F82DC'
 Assert-CiHelper "$PSScriptRoot/bootstrap.ps1" '5D477E244B3F6CC3AD2E6B117B82FBEA2AA4882292FF05F4F08DE566508F4DBA'
 Assert-CiHelper "$PSScriptRoot/prepare.ps1" 'A9AFBCA863BADA104BABD84E26DE7F96623814A28B5F26A391994569D2278958'
 Assert-CiHelper "$PSScriptRoot/diagnostics.ps1" '25B71527F367E1BB53DC75691AE07D3FC452B7DF2F680EA469E44B5C76978532'
-Assert-CiHelper "$repo/scripts/lib/core.ps1" 'F491C62A6854F4F9B7873D108ADD12AFC2CCEE2D55041726F917113F7EA76759'
+Assert-CiHelper "$repo/scripts/lib/core.ps1" 'C75AA96EBDB0FD7D6AA54AE7DC452819E6AC69DE3A545680BB4BD1C02296AAF5'
 Assert-CiHelper "$repo/scripts/lib/toolchain.ps1" '461020CBC397A83488E3EB8B10A6DFE1A2BC5BFA2CFB8AEB792FEC2415E963EE'
 Assert-CiHelper "$repo/scripts/verify-local.ps1" '916DF83EA3DCBD6780C18059EDE66815EE7FDC1BB7E56B6FA31A66DFDD3F2FAA'
 
@@ -122,7 +122,7 @@ $required = @{
     'lib/core' = 'Invoke-Core'
 }
 foreach ($file in 'test-verification','verify-local','lib/common','lib/toolchain','lib/core',
-         'lib/desktop','lib/bundle','lib/captures','lib/interaction','lib/scenarios','lib/surfaces') {
+         'lib/desktop','lib/lease','lib/bundle','lib/captures','lib/interaction','lib/scenarios','lib/surfaces') {
     $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile("$repo/scripts/$file.ps1", [ref]$null, [ref]$errors)
     if ($errors) { throw "Missing or invalid script $file" }

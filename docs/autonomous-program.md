@@ -1,0 +1,92 @@
+# F1tExt for Windows
+
+## Decisions and work board
+
+The owner chose to modernize the production Dear ImGui interface. Keep Rust state
+and worker ownership, the native DX11 bridge, static FreeType and the OpenGL
+fallback. Replacing all views would require rebuilding and qualifying their input,
+rendering, persistence and recovery paths. The separate Stats experiment
+at `57a1d98503780daa51474c46947070552bfe58d2` remains on
+`feat/f1text-egui-prototype`. Its four tests are outside this program.
+
+| Increment | Acceptance | State and owner |
+| --- | --- | --- |
+| A. Recovery and isolation | Baseline tests, protected fixtures and a shared lease | Implemented, native acceptance deferred |
+| B–D. Interface and reliability | Review the real views at minimum size, deterministic state tests and two read-only reviews | Engineering, next |
+| E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | Engineering and reviewer, pending |
+| Release | Verified private bundle, licensing, real-client policy and compatibility evidence | Owner and release reviewer, blocked |
+
+## Starting point, 2026-12-25
+
+The public origin had two merged PRs, no open PR or Phase 4B branch, one
+manual workflow and only the historical tag `v0.1.0`. PR #2 put main at
+`e56c0d23829633e23895e1f68271a95ce1d37f29`. The dedicated
+`feat/f1text-imgui-ux` worktree starts at its Phase 3B descendant
+`b5c443b8df90cf21e5c4089946949d8fc6cf399c` (tree
+`70344b1089e9522914f1f110810c4046676e7766`). This includes the
+`bec5f71` history isolation change. The prototype and CI registration
+worktrees were clean and left alone. Retain the CI branches, including
+`ci/f1text-hosted-core`, the workflow's only allowed dispatch ref.
+[Hosted run 50584899425](https://github.com/omuratlihan/F1tExt-rust/actions/runs/50584899425)
+succeeded on `d4fd9133d0d3c68f72acb568a78b0e2ec1d37c5a` only.
+
+The Phase 3B build input digest matched [the recorded local baseline](phase3b-stats-history-presentation.md).
+A fresh isolated `cargo test --offline --locked` exited 0, 172 passed.
+Windows x64, Rust/Cargo 1.100.1 via the verified stable alias, PowerShell
+7.6.11, cl 19.52.37029.0, SDK 10.0.26100.0, static FreeType 2.15.0,
+imgui 0.12.0, winit 0.30.13 and glutin 0.32.3. No new dependencies.
+
+## Workflow audit
+
+Direct code evidence at the starting tree. The minimum is 765 × 500 logical
+pixels. All tabs share outer scrolling. Existing native evidence predates the
+redesign. Tests below describe coverage in the repository, not a new Desktop run.
+
+| View and input | Output, risks and recovery | Baseline constraints and coverage |
+| --- | --- | --- |
+| Launch and connection, client path | Launch or wait for identity and patch. Starting a process needs deliberate input. | `ui::View::draw` shows an empty name while loading and uses a dash for patch state. Identity, patch and worker tests. |
+| Stats, Me and player lookup | Load ranked, restrictions, mastery, recent games, detail, shared matches or inspect by ID. Social buttons send requests. | `stats_page` combines several scrolling tables. Loading disables the page. History and detail have separate generation-bound failure states. Worker tests and a synthetic history driver. |
+| Game and postgame | Queue, positions, invitations, lobby, ready check, honor and return. Separate configuration, acknowledgements, observations and unknown writes. | Dense columns, status strings and conditional buttons in `game`. Scripted transport, lost replies and terminal-empty Honor tests. |
+| Draft and Counter | Select champions, ban, swap, message, scout, dodge, review reports and inspect suggestions. Role, availability, patch and identity gate results. | Search combos, countdown, retry and provider errors compete for room. Draft, automation, Counter and report tests. |
+| Private games | Create a room or add an eligible bot to a team. Missing, stale or invalid difficulty metadata must block writes. | Compact selector and status in `BotSelection`. Bot fixtures check POST counts and lobby changes. |
+| Profile and saved builds | Edit profile values, search rune pages and item sets, review deletion. Some changes directly affect the account. | Three dense columns and long lists. Controls, builds and transport tests. |
+| Miscellaneous tools | Select client, apply or restore performance settings, manage friends, loot, purchases, name and support. | Destructive actions have confirmations. Background client scans must stay passive. Performance, controls and idle tests. |
+| Settings and close | Change local settings, request Windows capture exclusion, manage backups and recover failed writes. | `capture_setting` separates desired and observed states. Fixed dialog buttons, pending save and error text need room. Capture, malformed preferences, delayed save and exit decision tests. |
+
+## Safety and evidence
+
+Use [the local verification procedure](local-verification.md). No dedicated
+guest, working Sandbox or cooperative desktop reservation was established.
+Interactive HOST NATIVE, GUEST NATIVE and SANDBOX are deferred. No game, real
+account, input driver or screen capture on the shared desktop is authorized
+by an idle clock. Keep raw receipts, tool paths and identity evidence private.
+
+Open risks include actual capture exclusion, native DPI transitions, real
+client compatibility, ambiguous Honor responses and distribution clearance.
+Only independently reviewed, qualified work is eligible for integration.
+
+## Engineering log
+
+### A. Shared desktop and offscreen baseline
+
+Starting at `b5c443b`, the old layout command unconditionally showed its
+window. The new command builds only a disabled, hidden, nonactivating target
+and reads its own render buffer. WGL could not make a context current on a
+separate non-input desktop during development. Bypassing winit's platform
+and cursor setup for captures fixed this without interactive input. The first
+debug preview also caught a null empty-vector slice in imgui 0.12. Fonts now
+prepare once before choosing DX11 or GL. A fresh atlas regression covers it.
+
+Both reviewers identified unguarded launches and reservation gaps. The
+interactive verifier now binds a single reservation snapshot, checks ownership
+at action boundaries, keeps a crash marker, and closes the original lease by
+handle. Invalidated runs cannot qualify. The test suite uses private mutexes
+and synthetic input timestamps. No cross-project coordination was assumed.
+
+Development checks exited 0 for `cargo test --locked --offline` (174 including all
+172 original names), `scripts/test-verification.ps1` (46 including all 36 original
+controls), `tools/ci/test-hosted.ps1` (95 simulations) and `tools/ci/verify-draft.ps1`
+(local policy and pinned actionlint). OFFSCREEN/SYNTHETIC previews of Stats, Game,
+Draft and report review matched between DX11 and OpenGL at 765 × 560. Inspected
+all four. The Stats PPM hash matched the previous `7F81FBEA…` reference.
+Next, improve navigation, Stats and Settings against the same scenarios.

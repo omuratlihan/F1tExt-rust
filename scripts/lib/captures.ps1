@@ -8,6 +8,7 @@ function New-FixtureEnvironment([string]$root,[string]$appName='fixture-appdata'
 function Assert-Capture([string]$root,[string]$renderer,[string]$atlas,[string]$observation='') {
     $lines = [IO.File]::ReadAllLines("$root/stdout.log",$Utf8)
     if ("Renderer: $renderer" -cnotin $lines -or "Font atlas: $atlas" -cnotin $lines -or
+        @($lines -cmatch '^OFFSCREEN/SYNTHETIC scale=1 elapsed_ms=\d+$').Count -ne 1 -or
         'Saved synthetic layout at 765x560' -cnotin $lines -or [IO.FileInfo]::new("$root/stderr.log").Length -or
         ($observation -and ($observation -cnotin $lines -or @($lines -cmatch '^Offline ').Count -ne 1))) {
         throw "Missing or inconsistent synthetic capture $root"
@@ -32,7 +33,9 @@ function Invoke-Capture([string]$label,[string[]]$options,[string]$atlas='built'
     $child = New-FixtureEnvironment $root -cache $cache
     $renderer = if ('--opengl' -cin $options) { 'OpenGL' } else { 'Direct3D 11' }
     Assert-Binary $core.artifact $exe
+    Assert-DesktopStart
     Invoke-CommandStep $label $exe $options $root -Cwd $root -Environment $child -Seconds 45
+    Assert-DesktopStart
     $hash = Assert-Capture $root $renderer $atlas $observation
     Write-Host "$driver/$label $renderer $atlas $hash"
     $hash
@@ -113,7 +116,9 @@ function Test-Guards([string]$type) {
         $root=New-OwnedDirectory "$ev/$driver/$label"
         $appName = if ($type -eq 'preferences' -and $i -ge 3) { 'fixture-appdata' } else { 'isolated' }
         $child=New-FixtureEnvironment $root $appName
+        Assert-DesktopStart
         Invoke-CommandStep $label $exe ($case.Split(' ')) $root -Cwd $root -Environment $child -Expected 1 -Seconds 7
+        Assert-DesktopStart
         if (![IO.File]::ReadAllText("$root/stderr.log").Contains($message) -or
             (Get-ChildItem -LiteralPath $child.APPDATA,$child.LOCALAPPDATA -Force)) { throw "Guard mismatch $case" }
     }

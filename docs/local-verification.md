@@ -15,7 +15,8 @@ produces a failed child receipt. Use its final **tooling** status and wrapper ex
 The second defaults to Core. An exit other than zero is nonpassing. Never select a
 receipt by newest timestamp. Copy the entire printed ID of the successful attempt.
 
-Reserve the current desktop before the next command. Substitute your actual IDs.
+Read [Desktop coordination](#desktop-coordination) before the next command.
+Substitute your actual IDs.
 
 ```powershell
 $core = 'core-<32 lowercase hex digits>'
@@ -41,8 +42,51 @@ pwsh -NoProfile -File scripts/verify-artifact.ps1 -PackageId $package
 Without a reservation Desktop is BLOCKED. A Core PASS is still usable. To retry
 Desktop explicitly use the same successful Core ID with a new `-Reason '...'`
 describing the correction. Never run more than one interactive job at once.
-Use the artifact verifier only on a usable desktop. The smoke capture needs graphics.
+The artifact verifier uses a graphics device and a hidden offscreen target.
 Do not open the candidate directly. Ordinary startup could contact the client.
+
+## Offscreen rendering
+
+The synthetic capture switches use a hidden, disabled, nonactivating Win32
+render surface. They do not enter winit's input loop or present a frame.
+The verifier checks the requested backend, nonuniform pixels, the Stats hash
+and an explicit OFFSCREEN/SYNTHETIC marker. These images cannot qualify
+focus, native monitor scaling, input, screen recording or a live account.
+Use isolated output and temporary directories. For a single manual frame
+pass `--capture-layout output.ppm --no-font-cache`. Add `--opengl` for WGL,
+`--minimum` for the minimum logical height or `--dpi=125` to simulate scale.
+The other supported scales are 100, 150 and 200. Never run the bare executable
+as a smoke test.
+
+## Desktop coordination
+
+Only run interactive tests inside a dedicated Windows guest, a usable Sandbox,
+or a separately confirmed exclusive host session. A second virtual desktop or
+monitor still shares input. Do not run if another agent might be controlling
+the desktop. The fixture uses targeted messages, yet showing a window can take
+focus. Run the entire driver inside the chosen environment.
+
+The independent coordinator must first verify the machine, session, current
+foreground process and absence of other automation. It writes a private UTF-8
+`reservation.json` under `%LOCALAPPDATA%\AI-Desktop-Test-Coordinator`.
+Never manufacture a reservation from the verifier or infer one from idleness.
+Fields are `schema` = `desktop-reservation/1`, `project` = `F1tExt`, `machine`
+(local machine name), numeric `session` and `foregroundPid`, `exclusive` = true,
+`environment` = `GUEST NATIVE`, `SANDBOX` or `HOST NATIVE`, and integer
+`start` and `expires` in Unix seconds UTC (maximum two hours). On a shared host
+`cooperating` must also be true after independent agreement with Grind Nations
+and any other automation. Unknown activity blocks the run.
+
+Both projects should acquire `Global\AI-Desktop-Test-Coordinator` without
+waiting and atomically create `lease.json` in the same directory. Hold both
+until cleanup. The file records project, PID, machine, session and expiry.
+Normal cleanup checks the file and removes it before unlocking. If interrupted,
+the file remains to block reuse until the coordinator verifies the parent and
+all fixtures have exited and archives the old record. Never replace a leftover
+file or steal a live lease. Stop on changed authorization,
+new input, competing activity or a mismatched target. Retain the invalid
+receipt and investigate before obtaining another reservation. Do not replay
+clicks. No running verifier can establish cooperation on its own.
 
 ## Local profile and missing prerequisites
 

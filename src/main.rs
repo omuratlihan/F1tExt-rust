@@ -19,6 +19,7 @@ mod palette;
 mod patch;
 mod postgame;
 mod preferences;
+mod preview;
 mod private_room;
 mod ready;
 mod reports;
@@ -387,15 +388,11 @@ enum WindowMode {
     CounterTest,
     BotTest,
     CaptureTest(capture::Fixture),
-    AutomationTest(String),
 }
 
 fn run_window(
     mode: WindowMode,
     continuous: bool,
-    capture: Option<String>,
-    capture_game: bool,
-    capture_draft: bool,
     opengl: bool,
     font_cache: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -413,10 +410,9 @@ fn run_window(
         WindowMode::CaptureTest(case) => Some(case),
         _ => None,
     };
-    let remember_preferences =
-        capture.is_none() && matches!(mode, WindowMode::Normal | WindowMode::PreferencesTest);
+    let remember_preferences = matches!(mode, WindowMode::Normal | WindowMode::PreferencesTest);
     let live = remember_preferences && !offline;
-    let client_worker = live || (smoke && capture.is_none());
+    let client_worker = live || smoke;
     let (prefs, preferences_error) = if remember_preferences {
         match preferences::Preferences::try_load() {
             Ok(prefs) => (prefs, String::new()),
@@ -435,7 +431,7 @@ fn run_window(
         .then(|| window_fixture::Worker::start(proxy.clone()));
     // Earlier offline fixtures use fixed physical pixels for captures and clicks.
     let native_dpi = live || smoke || window_test.is_some();
-    let initial = if capture.is_some() || bot_test || window_test.is_some() {
+    let initial = if bot_test || window_test.is_some() {
         [765, 560]
     } else {
         prefs.window_size
@@ -527,7 +523,7 @@ fn run_window(
         (None, Some(inbox.into_patch_receiver()), None)
     };
 
-    let mut model = if capture.is_some() || patch_test || counter_test.is_some() {
+    let mut model = if patch_test || counter_test.is_some() {
         fixture()
     } else {
         Model::default()
@@ -536,110 +532,13 @@ fn run_window(
     view.prefs = prefs;
     view.ready = view.prefs.game.clone();
     view.saves.error = preferences_error;
-    if capture.is_some() && !capture_draft {
-        view.display_patch = "Test data".into();
-    }
-    if capture_game {
-        model.game.honor_targets = vec![
-            ("premade-a".into(), "Premade One#TR1".into()),
-            ("premade-b".into(), "Premade Two#TR1".into()),
-        ];
-        model.game.friends = vec![game::Friend {
-            puuid: "premade-a".into(),
-            id: 1,
-            name: "Premade One#TR1".into(),
-            presence: "In lobby".into(),
-            note: String::new(),
-            in_lobby: true,
-        }];
-        model.draft.phase = "Lobby".into();
-        view.ready.honor = true;
-        view.honor_status = "Honored 1 of 1: SUPPORT - Nami - Preview#TEST [pick]".into();
-        view.postgame_status = "Returned to lobby".into();
-        view.ready
-            .preferred
-            .push(("premade-b".into(), "Premade Two#TR1".into()));
-    }
-    if capture_draft {
-        view.preview_report = std::env::args().any(|arg| arg == "--capture-report");
-        model.draft.phase = "ChampSelect".into();
-        model.draft.active = true;
-        model.draft.game = Some(42);
-        model.draft.own_position = "BOTTOM".into();
-        model.draft.enemies = vec![(22, "Ashe".into())];
-        model.draft.unavailable = vec![22];
-        model.draft.champions = vec![
-            (22, "Ashe".into()),
-            (51, "Caitlyn".into()),
-            (15, "Sivir".into()),
-            (18, "Tristana".into()),
-        ]
-        .into();
-        model.draft.owned = Some(model.draft.champions.clone());
-        model.draft.pickable = Some(vec![51, 15, 18].into());
-        model.draft.teammates = (0..5)
-            .map(|cell| champ_select::Teammate {
-                cell,
-                name: format!("Teammate {}#TEST", cell + 1),
-                champion: "Morgana".into(),
-                position: "UTILITY".into(),
-            })
-            .collect();
-        view.ready.auto_lobby = true;
-        view.ready.report_review = true;
-        model.reports = reports::Model {
-            game_id: 41,
-            candidates: vec![reports::Candidate {
-                puuid: "fixture-only".into(),
-                name: "Review fixture#TEST".into(),
-                champion: "Annie".into(),
-                lane: "mid".into(),
-                kda: "0/12/1".into(),
-                kda_ratio: 1. / 12.,
-                observations: vec!["Synthetic layout preview".into()],
-                ..Default::default()
-            }],
-            notice: "Synthetic layout preview".into(),
-        };
+    if patch_test || counter_test.is_some() {
+        preview::draft(&mut model, &mut view);
         if let Some(test) = &counter_test {
             test.select(&mut model, &mut view);
-        } else if patch_test {
+        } else {
             view.select_counter(22, counter::Role::Bottom);
-        } else {
-            let request = counter::Request::new(
-                model.generation,
-                Some(42),
-                22,
-                "Ashe",
-                counter::Role::Bottom,
-                "16.22",
-            )?;
-            let result = counter_fixture(&request);
-            view.patch = patch::State::Ready(request.patch.clone());
-            view.preview_counter(request, result);
         }
-    }
-    if let WindowMode::AutomationTest(case) = &mode {
-        if matches!(case.as_str(), "honor-lost" | "lobby-lost") {
-            // Rendering only. Dispatch is exercised separately by the scripted worker tests.
-            model.draft.phase = "EndOfGame".into();
-            model.game.honor_targets.clear();
-            view.ready.preferred.clear();
-            view.ready.auto_lobby = true;
-            view.ready.honor = case == "honor-lost";
-            let lost = automation::Outcome::Unknown("timeout");
-            if view.ready.honor {
-                view.honor_status = honor::stopped(lost);
-                view.postgame_status = "Auto lobby: waiting for honor".into();
-            } else {
-                view.honor_status.clear();
-                view.postgame_status = postgame::stopped(true, lost);
-            }
-            println!("Offline {case} rendering only. No client or dispatch.");
-        } else {
-            automation_fixture::capture(case, &mut model, &mut view)?;
-        }
-        view.display_patch = "Offline fixture".into();
     }
     let mut fixture_failed = false;
     let mut ready_settings = ready::Config::default();
@@ -1143,7 +1042,7 @@ fn run_window(
                         &model,
                         loading,
                         &error,
-                        (capture.is_some() && !capture_game) || smoke,
+                        smoke,
                         help,
                     );
                 }
@@ -1297,23 +1196,6 @@ fn run_window(
                     passed.set(false);
                     target.exit();
                     return;
-                }
-                if let Some(path) = &capture {
-                    if frame_count >= 4 {
-                        match renderer.save_frame(size, path) {
-                            Ok(()) => {
-                                passed.set(true);
-                                println!(
-                                    "Saved synthetic layout at {}x{}",
-                                    size.width, size.height
-                                );
-                            }
-                            Err(error) => eprintln!("Layout capture failed: {error}"),
-                        }
-                        target.exit();
-                    } else {
-                        window.request_redraw();
-                    }
                 }
                 if let Err(error) = renderer.present() {
                     eprintln!("{error}");
@@ -1593,7 +1475,9 @@ fn main() {
             }
         }
     }
-    let result = if let Some(backend) = stats_test_backend(&args) {
+    let result = if preview::requested(&args) {
+        preview::render(&args)
+    } else if let Some(backend) = stats_test_backend(&args) {
         match backend {
             Ok(gl) => {
                 let mode = if args[0].starts_with("--stats-test-history") {
@@ -1601,7 +1485,7 @@ fn main() {
                 } else {
                     WindowMode::StatsTest
                 };
-                run_window(mode, false, None, false, false, gl, false)
+                run_window(mode, false, gl, false)
             }
             Err(message) => Err(message.into()),
         }
@@ -1609,15 +1493,7 @@ fn main() {
         if args.len() != 1 {
             Err("Run --counter-test alone".into())
         } else {
-            run_window(
-                WindowMode::CounterTest,
-                false,
-                None,
-                false,
-                true,
-                false,
-                false,
-            )
+            run_window(WindowMode::CounterTest, false, false, false)
         }
     } else if args.iter().any(|arg| arg == "--window-test") {
         if let [flag, case] = args.as_slice()
@@ -1632,9 +1508,6 @@ fn main() {
                     active: matches!(case.as_str(), "active" | "opengl-active"),
                 },
                 matches!(case.as_str(), "continuous" | "opengl-continuous"),
-                None,
-                false,
-                false,
                 case.starts_with("opengl"),
                 false,
             )
@@ -1649,15 +1522,7 @@ fn main() {
             && flag == "--capture-state-test"
             && let Some(case) = capture::Fixture::parse(name)
         {
-            run_window(
-                WindowMode::CaptureTest(case),
-                false,
-                None,
-                false,
-                false,
-                false,
-                false,
-            )
+            run_window(WindowMode::CaptureTest(case), false, false, false)
         } else {
             Err("Use --capture-state-test off|rejected|unavailable|removal|mismatch".into())
         }
@@ -1665,35 +1530,13 @@ fn main() {
         if args.len() != 1 {
             Err("Run --bot-test alone".into())
         } else {
-            run_window(WindowMode::BotTest, false, None, false, false, false, false)
-        }
-    } else if args.iter().any(|arg| arg == "--capture-automation") {
-        if args.len() != 3 || args[0] != "--capture-automation" || !args[2].ends_with(".ppm") {
-            Err("Use --capture-automation CASE output.ppm".into())
-        } else {
-            run_window(
-                WindowMode::AutomationTest(args[1].clone()),
-                false,
-                Some(args[2].clone()),
-                true,
-                false,
-                false,
-                false,
-            )
+            run_window(WindowMode::BotTest, false, false, false)
         }
     } else if args.iter().any(|arg| arg == "--patch-test") {
         if args.len() != 1 {
             Err("Run --patch-test alone".into())
         } else {
-            run_window(
-                WindowMode::PatchTest,
-                false,
-                None,
-                false,
-                true,
-                false,
-                false,
-            )
+            run_window(WindowMode::PatchTest, false, false, false)
         }
     } else if args.iter().any(|arg| {
         matches!(
@@ -1721,9 +1564,6 @@ fn main() {
         } else {
             run_window(
                 WindowMode::PreferencesTest,
-                false,
-                None,
-                false,
                 false,
                 args[0] == "--preferences-test-opengl",
                 false,
@@ -1760,25 +1600,6 @@ fn main() {
                 WindowMode::Normal
             },
             args.iter().any(|arg| arg == "--continuous"),
-            args.windows(2)
-                .find(|pair| {
-                    matches!(
-                        pair[0].as_str(),
-                        "--capture-layout"
-                            | "--capture-game"
-                            | "--capture-draft"
-                            | "--capture-report"
-                    )
-                })
-                .map(|pair| pair[1].clone()),
-            args.windows(2).any(|pair| {
-                matches!(
-                    pair[0].as_str(),
-                    "--capture-game" | "--capture-draft" | "--capture-report"
-                )
-            }),
-            args.windows(2)
-                .any(|pair| matches!(pair[0].as_str(), "--capture-draft" | "--capture-report")),
             args.iter().any(|arg| arg == "--opengl"),
             !args.iter().any(|arg| arg == "--no-font-cache"),
         )

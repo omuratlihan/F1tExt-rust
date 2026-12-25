@@ -9,6 +9,7 @@ param([Parameter(Mandatory)][string]$PackageId)
 
 $null=Invoke-Attempt artifact 'Independent extraction and synthetic startup' {
     $run.packageId=$PackageId
+    $run.environment='OFFSCREEN/SYNTHETIC'
     $package=Import-Attempt $PackageId package
     $pair=Import-Desktop $package.desktopId
     Set-Qualification $pair

@@ -1,3 +1,5 @@
+mod offscreen;
+
 use crate::font_cache::Cache;
 use glutin::{
     config::{Config, ConfigTemplateBuilder},
@@ -30,15 +32,19 @@ unsafe extern "C" {
 struct Dx11(NonNull<c_void>);
 
 impl Dx11 {
-    fn new(window: &Window) -> Result<Self, Box<dyn Error>> {
-        let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
+    fn new(window: RawWindowHandle) -> Result<Self, Box<dyn Error>> {
+        let RawWindowHandle::Win32(handle) = window else {
             return Err("Expected a Windows window".into());
         };
         let mut dx = std::ptr::null_mut();
         dx_result("create device", unsafe {
             f1t_dx11_create(handle.hwnd.get() as *mut c_void, &mut dx)
         })?;
-        Ok(Self(NonNull::new(dx).ok_or("Missing Direct3D device")?))
+        let dx = Self(NonNull::new(dx).ok_or("Missing Direct3D device")?);
+        dx_result("upload font atlas", unsafe {
+            f1t_dx11_upload(dx.0.as_ptr())
+        })?;
+        Ok(dx)
     }
 }
 
@@ -67,16 +73,14 @@ struct Gl {
 
 impl Gl {
     fn new(
-        window: &Window,
+        handle: RawWindowHandle,
+        size: PhysicalSize<u32>,
         config: Config,
         imgui: &mut imgui::Context,
-        cache: Option<&Cache>,
     ) -> Result<Self, Box<dyn Error>> {
-        let handle = window.window_handle()?.as_raw();
         let display = config.display();
         let attrs = ContextAttributesBuilder::new().build(Some(handle));
         let context = unsafe { display.create_context(&config, &attrs)? };
-        let size = window.inner_size();
         let attrs = SurfaceAttributesBuilder::<WindowSurface>::new()
             .with_srgb(Some(false))
             .build(
@@ -94,11 +98,7 @@ impl Gl {
             gl.disable(glow::FRAMEBUFFER_SRGB);
             gl
         };
-        let built = prepare_fonts(imgui, cache);
         let renderer = AutoRenderer::new(gl, imgui)?;
-        if built && let Some(cache) = cache {
-            let _ = cache.save(imgui);
-        }
         if let Some(atlas) = renderer.renderer().font_atlas_texture {
             let gl = renderer.gl_context();
             unsafe {
@@ -131,11 +131,11 @@ enum RendererKind {
 
 pub struct Renderer(RendererKind);
 
-pub struct Graphics {
+pub struct Graphics<W = Window> {
     // The renderer's native shutdown still needs the ImGui context and the window.
     renderer: Renderer,
     imgui: imgui::Context,
-    window: Window,
+    window: W,
 }
 
 impl Graphics {
@@ -146,29 +146,11 @@ impl Graphics {
         opengl: bool,
         font_cache: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        let mut imgui = imgui::Context::create();
-        imgui.set_ini_filename(None);
-        crate::ui::theme(imgui.style_mut());
-        imgui
-            .fonts()
-            .flags
-            .insert(imgui::FontAtlasFlags::NO_POWER_OF_TWO_HEIGHT);
-        let cache = font_cache.then(Cache::new).flatten();
+        let (mut imgui, save) = prepare_context(font_cache);
         if !opengl {
             let window = event_loop.create_window(attributes.clone())?;
-            let init = (|| -> Result<Dx11, Box<dyn Error>> {
-                let dx = Dx11::new(&window)?;
-                let built = prepare_fonts(&mut imgui, cache.as_ref());
-                dx_result("upload font atlas", unsafe {
-                    f1t_dx11_upload(dx.0.as_ptr())
-                })?;
-                if built && let Some(cache) = &cache {
-                    let _ = cache.save(&mut imgui);
-                }
-                Ok(dx)
-            })();
-            match init {
-                Ok(dx) => return Ok(Self::finish(RendererKind::Dx11(dx), imgui, window)),
+            match Dx11::new(window.window_handle()?.as_raw()) {
+                Ok(dx) => return Ok(Self::finish(RendererKind::Dx11(dx), imgui, window, save)),
                 Err(error) => eprintln!("{error}. Trying OpenGL."),
             }
         }
@@ -179,17 +161,61 @@ impl Graphics {
                 configs.next().expect("No GL configuration")
             })?;
         let window = window.ok_or("Window unavailable")?;
-        let gl = Gl::new(&window, config, &mut imgui, cache.as_ref())?;
-        Ok(Self::finish(RendererKind::Gl(Box::new(gl)), imgui, window))
+        let gl = Gl::new(
+            window.window_handle()?.as_raw(),
+            window.inner_size(),
+            config,
+            &mut imgui,
+        )?;
+        Ok(Self::finish(
+            RendererKind::Gl(Box::new(gl)),
+            imgui,
+            window,
+            save,
+        ))
     }
 
-    fn finish(renderer: RendererKind, mut imgui: imgui::Context, window: Window) -> Self {
+    fn finish(
+        renderer: RendererKind,
+        mut imgui: imgui::Context,
+        window: Window,
+        save: Option<Cache>,
+    ) -> Self {
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(handle) = handle.as_raw()
         {
             imgui.set_clipboard_backend(crate::clipboard::WindowsClipboard(
                 handle.hwnd.get() as *mut c_void
             ));
+        }
+        Self::assemble(renderer, imgui, window, save)
+    }
+}
+
+fn prepare_context(font_cache: bool) -> (imgui::Context, Option<Cache>) {
+    let mut imgui = imgui::Context::create();
+    imgui.set_ini_filename(None);
+    crate::ui::theme(imgui.style_mut());
+    imgui
+        .fonts()
+        .flags
+        .insert(imgui::FontAtlasFlags::NO_POWER_OF_TWO_HEIGHT);
+    let cache = font_cache.then(Cache::new).flatten();
+    // Prepare exactly once, even if DX fails and GL takes over. Enumerating
+    // an empty atlas in imgui 0.12 constructs a slice from a null ImVector.
+    let built = prepare_fonts(&mut imgui, cache.as_ref());
+    (imgui, cache.filter(|_| built))
+}
+
+impl<W> Graphics<W> {
+    fn assemble(
+        renderer: RendererKind,
+        mut imgui: imgui::Context,
+        window: W,
+        save: Option<Cache>,
+    ) -> Self {
+        if let Some(cache) = save {
+            let _ = cache.save(&mut imgui);
         }
         // The GPU owns the uploaded atlas. Dear ImGui still owns the glyph layout.
         imgui.fonts().clear_input_data();
@@ -201,15 +227,12 @@ impl Graphics {
         }
     }
 
-    pub fn parts(&mut self) -> (&mut Renderer, &mut imgui::Context, &Window) {
+    pub fn parts(&mut self) -> (&mut Renderer, &mut imgui::Context, &W) {
         (&mut self.renderer, &mut self.imgui, &self.window)
     }
 }
 
 fn prepare_fonts(imgui: &mut imgui::Context, cache: Option<&Cache>) -> bool {
-    if !imgui.fonts().fonts().is_empty() {
-        return false;
-    }
     if cache.and_then(|cache| cache.load(imgui)).is_some() {
         println!("Font atlas: cached");
         return false;
@@ -217,6 +240,19 @@ fn prepare_fonts(imgui: &mut imgui::Context, cache: Option<&Cache>) -> bool {
     println!("Font atlas: built");
     crate::add_fonts(imgui);
     true
+}
+
+// Dear ImGui has one active context per process, including parallel unit tests.
+#[cfg(test)]
+pub static TEST_CONTEXT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn fresh_font_atlas_can_be_prepared_without_enumerating_an_empty_vector() {
+    let _guard = TEST_CONTEXT.lock().unwrap();
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    assert!(prepare_fonts(&mut context, None));
+    assert_eq!(context.fonts().fonts().len(), 1);
 }
 
 impl Renderer {
@@ -270,14 +306,11 @@ impl Renderer {
 
     pub fn save_frame(&self, size: PhysicalSize<u32>, path: &str) -> Result<(), Box<dyn Error>> {
         let mut pixels = vec![0u8; size.width as usize * size.height as usize * 3];
-        let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
-        write!(out, "P6\n{} {}\n255\n", size.width, size.height)?;
         match &self.0 {
             RendererKind::Dx11(dx) => {
                 dx_result("read frame", unsafe {
                     f1t_dx11_read_rgb(dx.0.as_ptr(), pixels.as_mut_ptr(), size.width, size.height)
                 })?;
-                out.write_all(&pixels)?;
             }
             RendererKind::Gl(gl) => {
                 let gl = gl.renderer.gl_context();
@@ -292,11 +325,24 @@ impl Renderer {
                         glow::UNSIGNED_BYTE,
                         glow::PixelPackData::Slice(&mut pixels),
                     );
-                }
-                for row in pixels.chunks_exact(size.width as usize * 3).rev() {
-                    out.write_all(row)?;
+                    let error = gl.get_error();
+                    if error != glow::NO_ERROR {
+                        return Err(format!("OpenGL readback error {error:#x}").into());
+                    }
                 }
             }
+        }
+        if pixels.chunks_exact(3).all(|rgb| rgb == &pixels[..3]) {
+            return Err("Blank synthetic frame".into());
+        }
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+        write!(out, "P6\n{} {}\n255\n", size.width, size.height)?;
+        if matches!(self.0, RendererKind::Gl(_)) {
+            for row in pixels.chunks_exact(size.width as usize * 3).rev() {
+                out.write_all(row)?;
+            }
+        } else {
+            out.write_all(&pixels)?;
         }
         out.flush()?;
         Ok(())
