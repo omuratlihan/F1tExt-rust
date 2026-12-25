@@ -120,6 +120,7 @@ function Get-StagedSources($core,[array]$crates) {
     if ($core.source.dirty) { throw 'Source staging requires a clean Core' }
     Assert-RustLibraryRelease $core.rust
     if (!$crates.Count) { throw 'Missing source inventory' }
+    $null=Get-ImGuiNotice $core.source.inputs @($crates | Where-Object { $_.compiled })
     $files=[ordered]@{}
     $tracked=(Read-Tool git.exe @('ls-files','--cached','-z')).Split([char]0)
     foreach ($key in $core.source.inputs.Keys) {

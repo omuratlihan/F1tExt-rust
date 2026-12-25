@@ -34,6 +34,7 @@ results apply only to that revision. The local EXE SHA-256 was
 | `bdcbd71fd5c5c4a275c74b5e0c45fb6250413f64`, tree `4da283fc9f1f409335f05f50de0cbdb889bc6e06` | Recorded the [feature review](release-review.md). Clean local Core exited 0 with 224 tests per profile. The diagnostics simulation initially rejected a local toolchain override. With that override absent, the full wrapper exited 0 including all 24 diagnostics. The initial source ZIP failed independent offline rebuilding and was rejected. |
 | `a14a6a21e5b394a294eed131ae3a217cbddaf259`, tree `fbd0d7cf96ce0a8781d6dbe6899a189e6c4df481` | Included resolution-only dependencies and verified reproducible links. Local Core passed 224 tests per profile. All 135 tooling controls, 95 CI simulations, the validator, 1 positive and 39 negative workflow cases and 24 diagnostic probes passed. Private source staging and an independent offline rebuild exited 0. |
 | `f112ff65d19ee3fb0e9d33f55782918b6614d5c9`, tree `de91d8dc05f40dd48c0b4d13ef68f66eb190d7c5` | Fixed import and minimap outcomes. Local Core passed 228 tests per profile. Tooling and workflow controls passed. All 81 synthetic renderer pairs matched. The private ZIP rehearsal and offline rebuild passed. Superseded after review of ready-check attribution. |
+| `add3467758213ba0aaffd177fe16920526dca26e`, tree `af14fb663a5b2bdc976bb9595a913bbbbea5a118` | Fixed ready-check attribution. Local and [hosted Core attempt 1](https://github.com/omuratlihan/F1tExt-rust/actions/runs/51781154031) each passed 229 tests per profile and 135 tooling controls. All 81 synthetic renderer pairs matched. The source rebuild matched the local EXE. The private package passed extraction but omitted embedded credits. Withhold this package. |
 
 The first source archive had all 126 compiler inputs. Cargo still needed
 `getrandom` and `jobserver` during resolution. The build exited 101 on the
@@ -81,7 +82,21 @@ separately from the original request result. Repeating the observation
 produces no duplicate update or extra request. The ready-check delay,
 one-attempt guard, reconnect handling and decline behavior are unchanged.
 The updated debug suite passed 229 tests, including all 215 from the
-handoff. See the draft PR for verification on the resulting commit.
+handoff. Both reviewers inspected the corrected synthetic view.
+
+At `add3467` the local executable and independent offline rebuild had
+SHA-256 `D802D85222891A9EDCB4AE402DEE9FDF16D8A92781A69A69540AC1CE2A9A5639`.
+The hosted input manifest matched the local files normalized to CRLF.
+Hosted MSVC ended in `37032.0` and local MSVC in `37029.0`. The two
+executable hashes differed. Only the sealed local EXE was rendered.
+
+Review of dependency archives found that scanning named license files
+missed credits in headers and source comments. The embedded fallback font
+and both character tables matched bytes in the executable. Package
+verification and source staging now check a separate [notice](../native/imgui/NOTICE.txt)
+against the reviewed binding and Core input. The original GPL and ImGui
+licenses remain unchanged. See the [release review](release-review.md)
+for open data rights and the draft PR for the exact resulting candidate.
 
 The owner authorized native testing subject to independent isolation.
 No qualifying guest or independent host reservation was available at

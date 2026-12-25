@@ -414,6 +414,24 @@ function Test-DistributionInputs {
     Confirm-Control 'one checksum per compiled registry version' ($compiled.Count -eq 1 -and
         $compiled[0].name -ceq 'imgui' -and $compiled[0].sha256 -cmatch '^[0-9A-F]{64}$')
     Confirm-Refusal 'substituted crate archive' { Read-CrateNotices $compiled[0] $log } 'checksum mismatch'
+    $binding=@{name='imgui-sys';version='0.12.0';sha256=(Get-LockedChecksums $lockHash)['imgui-sys@0.12.0']}
+    $credit=Get-ImGuiNotice $run.source.inputs @($binding)
+    Confirm-Control 'include embedded ImGui credits' ($credit.Contains('Tristan Grimmer') -and
+        $credit.Contains('Stephan Dilly') -and $credit.Contains('Sean Barrett') -and
+        $credit.Contains('Permission is hereby granted') -and $credit.Contains('Attribution-ShareAlike') -and
+        $credit.Contains('Wiktionary') -and !$credit.Contains([char]13))
+    Confirm-Refusal 'substituted embedded notice' {
+        Get-ImGuiNotice @{'native/imgui/NOTICE.txt'='0'*64} @($binding)
+    } 'Unexpected embedded ImGui notice'
+    $binding.compiled=$true
+    $incomplete=@{source=@{dirty=$false;inputs=@{}};rust=$rust}
+    Confirm-Refusal 'source staging requires embedded credits' {
+        Get-StagedSources $incomplete @($binding)
+    } 'Missing embedded ImGui notice'
+    $binding.sha256='0'*64
+    Confirm-Refusal 'unreviewed embedded components' {
+        Get-ImGuiNotice $run.source.inputs @($binding)
+    } 'Unreviewed embedded ImGui components'
     Confirm-Refusal 'stale dependency inventory' { Get-CompiledCrates $log 'different' $digest } 'Cargo lock changed'
     $record.package_id='registry+https://github.com/rust-lang/crates.io-index#unlisted@0.0.0'
     [IO.File]::WriteAllText($log,(Get-Json $record),$Utf8)

@@ -128,12 +128,34 @@ function Get-RustLibraryNotices($rust) {
     @{files=$files;hashes=$pins}
 }
 
+# The crate's standalone license files omit notices carried in C++ comments
+# and headers. Review this supplement again if the selected archive changes.
+function Get-ImGuiNotice($inputs,[array]$crates) {
+    $binding=@($crates | Where-Object { $_.name -ceq 'imgui-sys' })
+    if ($binding.Count -ne 1 -or $binding[0].version -cne '0.12.0' -or
+        $binding[0].sha256 -cne 'EAD193F9F4B60398E8B8F4AB1483E2321640D87AEEBDAA3E5F44C55633CCD804') {
+        throw 'Unreviewed embedded ImGui components'
+    }
+    $key='native/imgui/NOTICE.txt'
+    if (!$inputs.Contains($key)) { throw 'Missing embedded ImGui notice' }
+    Assert-PlainPath "$Repo/$key"
+    $bytes=[IO.File]::ReadAllBytes("$Repo/$key")
+    $text=$Utf8.GetString($bytes).Replace(([string][char]13+[char]10),[string][char]10)
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -cne $inputs[$key] -or
+        (Get-TextHash $text) -cne 'BDB537F54EF0C2D58D313A22C654B8E8EA198E0814AA5D90070564C6FE2C168D') {
+        throw 'Unexpected embedded ImGui notice'
+    }
+    $text
+}
+
 function Get-ComponentFiles($core) {
     $log="$Artifacts/$($core.id)/evidence/build/stdout.log"
     $crates=@(Get-CompiledCrates $log $core.source.inputs['Cargo.lock'] $core.evidence['build/stdout.log'])
     $cache="$(Get-CargoRoot)/registry/cache/index.crates.io-1949cf8c6b5b557f"
     Assert-PlainPath $cache
     $notices=[Text.StringBuilder]::new()
+    $embedded=Get-ImGuiNotice $core.source.inputs $crates
+    $null=$notices.AppendLine('===== imgui-sys / native/imgui/NOTICE.txt =====').AppendLine($embedded)
     $library=Get-RustLibraryNotices $core.rust
     foreach ($path in 'licenses/MIT.txt','licenses/Apache-2.0.txt') {
         $null=$notices.AppendLine("===== Rust 1.100.1 / $path =====").AppendLine($Utf8.GetString($library.files[$path]))
@@ -160,6 +182,7 @@ function Get-ComponentFiles($core) {
     $index=[ordered]@{
         scope='Cargo compiler inputs including build tools, Rust library notices and static vcpkg libraries. Redistribution review required.'
         rustLibrary=[ordered]@{version='1.100.1';notices=$library.hashes}
+        embedded=[ordered]@{crate='imgui-sys';source='native/imgui/NOTICE.txt';lfSha256=Get-TextHash $embedded}
         lock=$core.source.inputs['Cargo.lock'];crates=$crates;native=$ports
     }
     [ordered]@{

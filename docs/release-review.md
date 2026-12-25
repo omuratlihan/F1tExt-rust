@@ -104,6 +104,15 @@ executable, the maintainer and license reviewer should check the following.
   texts. Select compatible alternatives explicitly. Keep the
   [Rust library licenses](https://rust-lang.org/policies/licenses/) and
   the pinned library copyright report alongside the crate inventory.
+- **Embedded components.** The [additional ImGui notice](../native/imgui/NOTICE.txt)
+  credits [ProggyClean](https://github.com/bluescan/proggyfonts/blob/479694094055b30f09365c6b3cf2c78345719f06/LICENSE),
+  [cimgui](https://github.com/cimgui/cimgui/blob/b3dab204e6dee34522553ca73a5941ff7eab8084/LICENSE)
+  and the stb headers. Static inspection found both compressed character
+  lists from `imgui_draw.cpp` in the local executable. The application
+  supplies its own glyph ranges. Review the retained Japanese and Chinese
+  tables, [CC BY-SA 2.1 Japan](https://creativecommons.org/licenses/by-sa/2.1/jp/deed.en),
+  database rights, applicable historical revisions and compatibility before
+  distribution. Attribution alone cannot settle these questions.
 - **Static native inputs.** This software is based in part on the work of
   the FreeType Team. Portions are copyright © 1996–2026 The FreeType Project.
   Review the [FreeType Project License](https://freetype.org/license.html)
@@ -131,7 +140,10 @@ checkout are still needed. A ZIP round trip alone cannot establish license
 compatibility, source completeness or publisher identity.
 
 Keep the evidence private. Review the unpacked files and third-party
-archives before making any offer. The final Desktop-linked package still
+archives before making any offer. The locked inputs include upstream
+TLS test material, DLL test fixtures, a Windows import library and
+prebuilt files in Rust source dependencies. Do not run these fixtures
+or offer the staging archive directly to recipients. The final Desktop-linked package still
 requires an independent extraction and smoke test on the exact accepted
 bytes. Recheck [the remaining gates](autonomous-program.md#remaining-gates)
 and the resulting main commit before publishing anything.

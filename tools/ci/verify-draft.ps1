@@ -107,7 +107,7 @@ function Assert-CiHelper([string]$file,[string]$expected) {
         throw 'Unreviewed CI helper'
     }
 }
-Assert-CiHelper "$PSScriptRoot/hosted.ps1" '29BFDA3F17A125A46E2BA52F37CB701D4788D8621F05AF656D71A037E446C676'
+Assert-CiHelper "$PSScriptRoot/hosted.ps1" '334B330B7C49E2A45A2D9B3020FFB13439274B88BC8D88A65648DA631C2DB427'
 Assert-CiHelper "$PSScriptRoot/bootstrap.ps1" '5D477E244B3F6CC3AD2E6B117B82FBEA2AA4882292FF05F4F08DE566508F4DBA'
 Assert-CiHelper "$PSScriptRoot/prepare.ps1" 'A9AFBCA863BADA104BABD84E26DE7F96623814A28B5F26A391994569D2278958'
 Assert-CiHelper "$PSScriptRoot/diagnostics.ps1" '25B71527F367E1BB53DC75691AE07D3FC452B7DF2F680EA469E44B5C76978532'
@@ -121,7 +121,7 @@ $required = @{
     'lib/toolchain' = 'Get-RustProfile','Get-NativeProfile','Get-WindowsProfile'
     'lib/core' = 'Invoke-Core'
     'lib/offscreen' = 'Get-OffscreenPlan','Get-OffscreenArguments','Invoke-OffscreenMatrix'
-    'lib/notices' = 'Get-CompiledCrates','Read-CrateNotices','Get-ComponentFiles'
+    'lib/notices' = 'Get-CompiledCrates','Read-CrateNotices','Get-ImGuiNotice','Get-ComponentFiles'
 }
 foreach ($file in 'test-verification','verify-local','verify-offscreen','lib/offscreen','lib/common','lib/toolchain','lib/core',
          'lib/desktop','lib/lease','lib/bundle','lib/captures','lib/interaction','lib/scenarios','lib/surfaces',

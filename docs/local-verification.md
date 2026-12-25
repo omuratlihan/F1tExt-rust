@@ -286,8 +286,15 @@ and compiler revision. The component list uses Cargo
 compiler records, including build-time tools. It reads the locally cached
 crates.io archives only after matching their locked checksums. Keep the
 original registry cache and vcpkg copyright files. Source headers cover the
-two generator packages without separate root notices. The five native library
-packages use SPDX-verified vcpkg files. Review redistribution rights and
+two generator packages without separate root notices. An additional
+[ImGui notice](../native/imgui/NOTICE.txt) records the fallback font,
+cimgui, stb and character table sources. The verifier binds it to the
+compiled `imgui-sys` archive and the exact Core input. The `embedded`
+entry in `components.json` hashes the supplement with LF line endings.
+Source staging checks the same notice before copying project inputs.
+Review the notice and pins again when updating the binding or font sources.
+The five native library packages use SPDX-verified vcpkg files.
+Review redistribution rights and
 corresponding source separately. Packaging scans each entry, including
 decoded JSON keys and values, for private paths and credential patterns. A
 separate SHA-256 covers the whole ZIP. Independent verification checks the
