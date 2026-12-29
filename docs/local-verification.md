@@ -99,6 +99,34 @@ monitor still shares input. Do not run if another agent might be controlling
 the desktop. The fixture uses targeted messages, yet showing a window can take
 focus. Run the entire driver inside the chosen environment.
 
+### Attended host reservation
+
+The human session owner must independently confirm exclusive use and
+pause other interactive agents for the whole campaign. This includes
+Stockfish Overlay and remote controllers. Never run this owner command
+from an agent, a verifier, a redirected shell or a scheduled task. No
+script can determine whether every other participant has agreed.
+
+Arrange the test time with the verifier first. From this checkout in
+a separate, foreground Windows Terminal or console, park the pointer at the
+far right and run the following command. Confirm the displayed challenge
+only if the desktop is available.
+
+```powershell
+pwsh -NoProfile -File scripts/desktop-owner.ps1
+```
+
+Leave the terminal open and foreground with no input. After 11 seconds
+the helper records the foreground process, exact HWND and last input
+timestamp. It never takes the verifier lease, launches F1tExt or sends
+input. Its private reservation ends after the lease disappears, on input
+or terminal closure, or after 30 minutes. The verifier runs separately.
+Coordinate before switching windows. A focus change before launch or an
+unexpected change during the run invalidates the attempt. If a run is
+interrupted, check the verifier and any lease marker before resuming.
+
+### Protocol for independent coordinators
+
 The independent coordinator must first verify the machine, session, current
 foreground process and absence of other automation. It writes a private UTF-8
 `reservation.json` under `%LOCALAPPDATA%\AI-Desktop-Test-Coordinator`.
@@ -107,7 +135,10 @@ Fields are `schema` = `desktop-reservation/1`, `project` = `F1tExt`, `machine`
 (local machine name), numeric `session` and `foregroundPid`, `exclusive` = true,
 `environment` = `GUEST NATIVE`, `SANDBOX` or `HOST NATIVE`, and integer
 `start` and `expires` in Unix seconds UTC (maximum two hours). On a shared host
-`cooperating` must also be true after independent agreement with everyone
+also record the exact nonzero integer `foregroundHwnd` and nonzero DWORD
+`inputStamp` from `GetLastInputInfo`. The driver rechecks both before use.
+The same pair is optional in a guest. Older host records without these
+values are rejected. `cooperating` must be true after agreement with everyone
 sharing the session, including Grind Nations and Stockfish Overlay when present.
 Unknown activity blocks the run.
 
@@ -272,8 +303,10 @@ retiring task-owned scratch space.
 
 `test-distribution.ps1` creates a `rehearsal-…` receipt and a private
 `PRIVATE-OFFLINE-REHEARSAL.zip`. It reconstructs the payload from Core a
-second time, checks identical ZIP hashes on that runtime, extracts into a
-new directory, and checks the extracted executable against the Stats reference
+second time, checks identical ZIP hashes on that runtime and extracts into a
+new directory. The extracted Windows version fields and `--version` must
+match Cargo. The query must leave both isolated app data roots empty.
+The verifier also checks the extracted executable against the Stats reference
 using both renderers. It reimports Core and rechecks the ZIP and checksum
 before reporting success. Rehearsal receipts cannot be passed to the package
 or artifact verifier. Neither the test nor the archive authorizes distribution.

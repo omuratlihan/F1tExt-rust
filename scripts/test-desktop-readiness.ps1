@@ -21,7 +21,7 @@ try {
     Assert-NoDesktopCompetitor
     Assert-ReservationCurrent
     Assert-ReservationRecord $snapshot.record ([Diagnostics.Process]::GetCurrentProcess().SessionId) ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
-    Assert-DesktopForeground $window $snapshot.record.foregroundPid
+    Assert-ReservedStart $snapshot.record $window $inputStamp
     if ([DesktopState]::LastInput() -ne $inputStamp) { throw 'BLOCKED unexpected desktop input' }
     Write-Host "$($snapshot.record.environment) reservation observed. No lease acquired. Desktop NOT RUN."
 } catch {

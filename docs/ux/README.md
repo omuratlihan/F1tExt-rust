@@ -59,11 +59,14 @@ the Phase A hidden renderer under development. The input manifest digest was
 Eleven of the 14 current frames retain the clean
 `b6c312f191fb0314abbac3c4dd0bd5afee6d2609` debug build, manifest
 `C9E8E9041105217CCDFF936104F4E7669B588260CD5C72759B135CBC2A87C090`.
-The [Tools](../misc.png), [Settings](../settings.png) and
-[capture state](settings-state.png) frames were updated in
+The [Tools](../misc.png) frame was updated in
 `71ae4257ff225b25efcf1e67a280df333cf40024`. They came from an incremental
 debug preview on the working tree, manifest
 `B688387BB73AAFF81E85BD67AD628AFA37656FD069981C89C9861D58609720A8`.
+The [Settings](../settings.png) and [capture state](settings-state.png)
+frames show the new 1.0.0 version in About. Both came from the hidden
+DX11 development fixture, input manifest
+`46CA3C743AEC06880117318B033B2C7A10B4C2DF9E520B45DBBC97B3D806B4F0`.
 These are visual comparisons. For sealed release-profile verification use
 [the offscreen matrix](../local-verification.md#offscreen-rendering) and
 the separately reserved [Desktop suite](../local-verification.md#desktop-coordination).

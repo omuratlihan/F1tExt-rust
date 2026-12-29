@@ -50,8 +50,7 @@ function Invoke-Capture([string]$label,[string[]]$options,[string]$atlas='built'
     $child = New-FixtureEnvironment $root -cache $cache
     $renderer = if ('--opengl' -cin $options) { 'OpenGL' } else { 'Direct3D 11' }
     Assert-Binary $core.artifact $exe
-    Assert-DesktopStart
-    Invoke-CommandStep $label $exe $options $root -Cwd $root -Environment $child -Seconds 45
+    Invoke-CommandStep $label $exe $options $root -Cwd $root -Environment $child -Seconds 45 -BeforeStart { Assert-DesktopStart }
     Assert-DesktopStart
     $hash = Assert-Capture $root $renderer $atlas $observation
     Write-Host "$driver/$label $renderer $atlas $hash"
@@ -140,8 +139,7 @@ function Test-Guards([string]$type) {
         $root=New-OwnedDirectory "$ev/$driver/$label"
         $appName = if ($type -eq 'preferences' -and $i -ge 3) { 'fixture-appdata' } else { 'isolated' }
         $child=New-FixtureEnvironment $root $appName
-        Assert-DesktopStart
-        Invoke-CommandStep $label $exe ($case.Split(' ')) $root -Cwd $root -Environment $child -Expected 1 -Seconds 7
+        Invoke-CommandStep $label $exe ($case.Split(' ')) $root -Cwd $root -Environment $child -Expected 1 -Seconds 7 -BeforeStart { Assert-DesktopStart }
         Assert-DesktopStart
         if (![IO.File]::ReadAllText("$root/stderr.log").Contains($message) -or
             (Get-ChildItem -LiteralPath $child.APPDATA,$child.LOCALAPPDATA -Force)) { throw "Guard mismatch $case" }

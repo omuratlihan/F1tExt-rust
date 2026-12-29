@@ -14,9 +14,29 @@ function Assert-ReservationRecord($record,[int]$session,[long]$now) {
         $record.start -gt $now -or $record.expires -le $now -or
         $record.expires -gt $record.start + 7200) { throw 'BLOCKED invalid or expired desktop reservation' }
     if ($record.environment -ceq 'HOST NATIVE' -and
-        ($record.cooperating -isnot [bool] -or !$record.cooperating)) {
+        ($record['cooperating'] -isnot [bool] -or !$record.cooperating)) {
         throw 'BLOCKED unresolved host coordination'
     }
+    if ($record.environment -ceq 'HOST NATIVE' -or $record.Contains('foregroundHwnd') -or $record.Contains('inputStamp')) {
+        if ($record['foregroundHwnd'] -isnot [long] -or !$record.foregroundHwnd -or
+            $record['inputStamp'] -isnot [long] -or $record.inputStamp -le 0 -or $record.inputStamp -gt [uint32]::MaxValue) {
+            throw 'BLOCKED missing or invalid window and input binding'
+        }
+    }
+}
+
+function Read-ReservationBytes([string]$path) {
+    # A coordinator may hold the only write handle with DeleteOnClose.
+    # We request read access only. Bind all validation to this one snapshot.
+    Assert-PlainPath $path
+    $stream=[IO.File]::Open($path,'Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        if ($stream.Length -lt 2 -or $stream.Length -gt 16384) { throw 'BLOCKED invalid reservation length' }
+        $bytes=[byte[]]::new($stream.Length)
+        $stream.ReadExactly($bytes,0,$bytes.Length)
+        if ($stream.ReadByte() -ne -1) { throw 'BLOCKED reservation changed' }
+        ,$bytes
+    } finally { $stream.Dispose() }
 }
 
 function Read-DesktopReservation([string]$directory) {
@@ -25,9 +45,8 @@ function Read-DesktopReservation([string]$directory) {
         throw 'BLOCKED independent desktop reservation missing'
     }
     Assert-PlainPath $directory
-    Assert-PlainPath $path
     # Validate and seal a single snapshot. A replacement must invalidate the run.
-    $bytes = [IO.File]::ReadAllBytes($path)
+    $bytes = Read-ReservationBytes $path
     $record = ConvertFrom-Json -NoEnumerate -AsHashtable -DateKind String -InputObject ($Utf8.GetString($bytes))
     Assert-ReservationRecord $record ([Diagnostics.Process]::GetCurrentProcess().SessionId) ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
     @{record=$record; path=$path; seal=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))}
@@ -92,10 +111,19 @@ function Assert-DesktopLease($lease) {
     }
 }
 
+function Assert-ReservedStart($record,[IntPtr]$window,[uint32]$stamp) {
+    Assert-DesktopForeground $window $record.foregroundPid
+    if ($record.Contains('foregroundHwnd')) {
+        if ($record.foregroundHwnd -ne $window.ToInt64() -or !$stamp -or $record.inputStamp -ne $stamp) {
+            throw 'BLOCKED coordinator foreground or input changed'
+        }
+    }
+}
+
 function Assert-ReservationCurrent {
     try {
-        Assert-PlainPath $reservationPath
-        if ((Get-Sha $reservationPath) -ceq $reservationSeal) { return }
+        $bytes=Read-ReservationBytes $reservationPath
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ceq $reservationSeal) { return }
     } catch { throw 'BLOCKED reservation withdrawn' }
     throw 'BLOCKED reservation changed'
 }

@@ -39,6 +39,17 @@ $null=Invoke-Attempt rehearsal 'Private offline distribution test' {
     $exe="$destination/f1t-rust.exe"
     $held=[IO.File]::OpenRead($exe)
     try {
+        Assert-Binary $core.artifact $exe
+        Assert-ProductVersion ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe)) $core.artifact.version
+        $root=New-OwnedDirectory "$ev/version"
+        $child=New-FixtureEnvironment $root
+        Invoke-CommandStep version $exe @('--version') $root -Cwd $root -Environment $child -Seconds 10
+        if ([IO.File]::ReadAllText("$root/stdout.log").Trim() -cne "F1tExt $($core.artifact.version)" -or
+            (Get-Item -LiteralPath "$root/stderr.log").Length) { throw 'Extracted version mismatch' }
+        foreach ($folder in $child.APPDATA,$child.LOCALAPPDATA) {
+            if (@(Get-ChildItem -LiteralPath $folder -Force).Count) { throw 'Version query touched local data' }
+        }
+        $run.version=$core.artifact.version
         $run.smoke=[ordered]@{}
         foreach ($backend in 'dx','gl') {
             $root=New-OwnedDirectory "$ev/$backend"

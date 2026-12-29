@@ -82,8 +82,10 @@ and the acceptability of the feature remain unverified.
 ## Distribution review
 
 The [project license](../LICENSE) and `Cargo.toml` specify GPL-3.0-only.
-The existing package version is not a new release. Before conveying an
-executable, the maintainer and license reviewer should check the following.
+The 1.0.0 source version carries no authorization to distribute a new build.
+The owner manages Riot review and publication separately from engineering
+integration. Before distributing an executable, the maintainer and license
+reviewer should check the following.
 
 - **Project and source.** Preserve attribution, license and warranty notices,
   dates of modifications and the applicable interactive legal notices. For

@@ -1433,7 +1433,11 @@ fn main() {
             }
         }
     }
-    let result = if preview::requested(&args) {
+    // This exact query must finish before discovery, preferences or a window.
+    let result = if args == ["--version"] {
+        println!(concat!("F1tExt ", env!("CARGO_PKG_VERSION")));
+        Ok(())
+    } else if preview::requested(&args) {
         preview::render(&args)
     } else if let Some(backend) = stats_test_backend(&args) {
         match backend {

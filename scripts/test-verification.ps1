@@ -265,6 +265,47 @@ function Test-StatsContract {
 }
 
 function Test-DesktopMetrics {
+    $gl='Renderer: OpenGL'
+    $dx='Renderer: Direct3D 11'
+    $cases=0
+    foreach ($group in 'pointer','second-dpi','gl','dx-events','gl-events','dx-perf','gl-perf','dx-perf2','gl-perf2') {
+        foreach ($id in $DriverCases[$group].Split(' ')) {
+            if ($id -cin 'discard','repair') { continue }
+            $mode=if ($id -ceq 'transitions') {'active'} elseif ($group -like '*-perf*') {'continuous'} else {'idle'}
+            $renderer=$dx
+            if ($group.StartsWith('gl')) {
+                $mode=if ($mode -ceq 'idle') {'opengl'} else {"opengl-$mode"}
+                $renderer=$gl
+            }
+            $null=Assert-WindowScenario $group $id @('--window-test',$mode) @($renderer)
+            $cases++
+        }
+    }
+    Confirm-Control 'all window driver modes and renderers' ($cases -eq 15)
+    Confirm-Refusal 'idle substituted for continuous fixture' {
+        Assert-WindowScenario dx-perf zero @('--window-test','idle') @($dx)
+    } 'Unexpected window mode'
+    Confirm-Refusal 'wrong transition renderer' {
+        Assert-WindowScenario gl-events transitions @('--window-test','opengl-active') @($dx)
+    } 'Unexpected window mode'
+    Confirm-Refusal 'duplicate window renderer' {
+        Assert-WindowScenario gl dpi @('--window-test','opengl') @($gl,$gl)
+    } 'Unexpected window mode'
+    $visible='sample seconds=8.110000 wakes=1 waits=1 expired=0 redraws=2 presents=2 workers=3'
+    $hidden='sample seconds=1.250000 wakes=1 waits=1 expired=0 redraws=0 presents=0 workers=2'
+    $trace=@('resize zero minimized=Some(true)')*5+@($visible,$hidden)
+    $a=ConvertFrom-SurfaceLine $visible
+    $b=ConvertFrom-SurfaceLine $hidden
+    Assert-SurfaceTrace $a $trace 1 10000 2
+    Assert-SurfaceTrace $b $trace 2 10000 2
+    Assert-TransitionDelivery $a $b $trace
+    Confirm-Refusal 'extra transition interval' {
+        Assert-SurfaceTrace $b ($trace+@($hidden)) 2 12000 2
+    } 'disagrees with renderer trace'
+    $b.workers=0
+    Confirm-Refusal 'lost minimized worker delivery' {
+        Assert-TransitionDelivery $a $b $trace
+    } 'Missing worker traffic'
     $points=@(foreach ($i in 0..6) {
         @{seconds=$i*0.51;cpu=$i/64;workingSet=45000+$i;privateBytes=23000+$i}
     })
@@ -326,6 +367,50 @@ function Test-DesktopMetrics {
     Assert-PresentRecord $record $trace 1800 2
 }
 
+function Test-OwnerHandoff($record) {
+    # No real desktop APIs, coordinator directory or machine-wide mutex.
+    function Assert-DesktopForeground([IntPtr]$window,[int]$ownerId) {
+        if (!$window -or $ownerId -ne $PID) { throw 'BLOCKED foreground' }
+    }
+    $root=New-OwnedDirectory "$dir/owner-test"
+    $reservationPath="$root/reservation.json"
+    $record=$record.Clone()
+    $record.foregroundHwnd=[long]42
+    $record.inputStamp=[long]311
+    # Pass the enum explicitly. A string can select the useAsync Boolean overload.
+    $open=[IO.FileStream]::new($reservationPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,
+        [IO.FileShare]::Read,4096,[IO.FileOptions]::DeleteOnClose)
+    try {
+        $open.Write($Utf8.GetBytes((Get-Json $record)))
+        $open.Flush($true)
+        $snapshot=Read-DesktopReservation $root
+        $reservationSeal=$snapshot.seal
+        Assert-ReservationCurrent
+        Assert-ReservedStart $snapshot.record 42 311
+        Confirm-Control 'attended reservation readable while held' ($reservationSeal -ceq (Get-TextHash (Get-Json $record)))
+        Confirm-Refusal 'coordinator changed window before start' { Assert-ReservedStart $snapshot.record 43 311 } 'BLOCKED coordinator'
+        Confirm-Refusal 'coordinator observed input before start' { Assert-ReservedStart $snapshot.record 42 312 } 'BLOCKED coordinator'
+        Confirm-Refusal 'active owner record cannot be replaced' {
+            [IO.File]::OpenWrite($reservationPath).Dispose()
+        } 'OpenWrite'
+    } finally { $open.Dispose() }
+    Confirm-Refusal 'closing owner withdraws reservation' { Assert-ReservationCurrent } 'BLOCKED reservation withdrawn'
+    Confirm-Control 'owner cleanup leaves no permission' (!(Test-Path -LiteralPath $reservationPath))
+}
+
+function Test-ProductVersion {
+    $info=@{ProductName='F1tExt'; OriginalFilename='f1t-rust.exe'; FileVersion='1.0.0'; ProductVersion='1.0.0'
+        FileMajorPart=1;FileMinorPart=0;FileBuildPart=0;FilePrivatePart=0
+        ProductMajorPart=1;ProductMinorPart=0;ProductBuildPart=0;ProductPrivatePart=0}
+    Assert-ProductVersion $info '1.0.0'
+    Confirm-Refusal 'stale Windows product version' { Assert-ProductVersion $info '1.0.1' } 'Windows product metadata'
+    $info.FilePrivatePart=1
+    Confirm-Refusal 'mismatched numeric file version' { Assert-ProductVersion $info '1.0.0' } 'Windows product metadata'
+    $info.FilePrivatePart=0
+    $info.ProductMajorPart=0
+    Confirm-Refusal 'mismatched numeric product version' { Assert-ProductVersion $info '1.0.0' } 'Windows product metadata'
+}
+
 function Test-DesktopLease {
     foreach ($label in 'Stockfish Overlay','StockfishOverlay','stockfish_overlay','STOCKFISH-OVERLAY-x64',
             'SF.Overlay','chess-overlay','Godot_v4','Grind Nations','WinAppDriver','AutoHotkey64','Winium','Sikuli','') {
@@ -340,6 +425,13 @@ function Test-DesktopLease {
         foregroundPid=[long]$PID; start=$now; expires=($now+120)}
     Confirm-Refusal 'independent host confirmation required' { Assert-ReservationRecord $record $session $now } 'BLOCKED'
     $record.cooperating=$true
+    Confirm-Refusal 'unbound host reservation' { Assert-ReservationRecord $record $session $now } 'BLOCKED missing or invalid'
+    $record.foregroundHwnd=[long]42
+    Confirm-Refusal 'missing reserved input stamp' { Assert-ReservationRecord $record $session $now } 'BLOCKED missing or invalid'
+    $record.inputStamp=[long]4294967296
+    Confirm-Refusal 'reserved input outside DWORD range' { Assert-ReservationRecord $record $session $now } 'BLOCKED missing or invalid'
+    $record.inputStamp=[long]311
+    Test-OwnerHandoff $record
     $array = ConvertFrom-Json -NoEnumerate -AsHashtable -InputObject ("[" + (Get-Json $record) + "]")
     try { Assert-ReservationRecord $array $session $now; throw 'Accepted singleton array' }
     catch { if ($_.Exception.Message -notmatch 'BLOCKED invalid reservation root') { throw } }
@@ -604,6 +696,7 @@ $null=Invoke-Attempt tooling 'Controlled negative suite' {
     Test-DesktopMetrics
     Test-StatsContract
     Test-DesktopLease
+    Test-ProductVersion
     Test-DistributionInputs
     Test-SourceStaging
     Test-Archive

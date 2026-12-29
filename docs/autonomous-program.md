@@ -16,7 +16,44 @@ at `57a1d98503780daa51474c46947070552bfe58d2` remains on
 | E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | Engineering tracks the [exact tested commit on draft PR #3](https://github.com/omuratlihan/F1tExt-rust/pull/3). Native Desktop deferred |
 | Release | Verified private bundle, licensing, real-client policy and compatibility evidence | Owner and release reviewer, [hold public distribution](release-review.md) |
 
-### Latest checkpoint · 2026-12-25
+### 1.0.0 engineering candidate · 2026-12-29
+
+Resumed the existing draft at `43f0f08a1375ba5a5289087ca3cb0fa1a65dfa9c`,
+tree `0f7bdf1e1e1ade2a0b96b9cfce01a3a3db1df253`. The existing 14 receipts
+and [hosted run](https://github.com/omuratlihan/F1tExt-rust/actions/runs/51783872812)
+were checked against that revision. The 229 Rust tests per profile,
+139 tooling controls and 81 renderer pairs form its baseline only.
+The draft [PR verification table](https://github.com/omuratlihan/F1tExt-rust/pull/3)
+tracks the resulting head, tree, local executable and actual run outcomes.
+
+- The source version is now 1.0.0. The dependency versions are unchanged.
+  Cargo supplies Settings, Windows version information and the isolated
+  `--version` query. Core and package checks compare Windows metadata and
+  CLI output with Cargo. The synthetic Settings view shows the same value.
+  [Changelog](../CHANGELOG.md)
+- Readiness exited 2 because an independent reservation was missing.
+  No host input or interactive launch occurred. The
+  [attended command](local-verification.md#attended-host-reservation)
+  lets the session owner reserve one test window after arranging exclusivity.
+  Host records bind the initial HWND and the exact input sample. The verifier
+  retains its machine-wide mutex, separate lease and per-action checks.
+- The verifier checks all child launches immediately before process start.
+  Window evidence now ties the intended mode and sole renderer line to the
+  scenario. It rechecks the worker counts and idle intervals on import.
+  A temporary test opened its file using the wrong PowerShell constructor
+  overload. Passing the explicit delete-on-close enum reproduced the helper
+  lifetime and fixed the test.
+- Keep PR #3 in draft pending a qualified native run and review. The next
+  operator step is the independent reservation. The driver expects 17
+  groups, 69 children (13 deliberate rejections) and 211 images. Keep
+  simulated scaling separate from physical monitor results.
+
+Engineering integration requires native acceptance, clean and reviewed
+source, matching verification evidence and current repository rules.
+Verify the resulting main tree independently. The owner manages external
+approvals, live qualification, tags, installers and releases separately.
+
+### Previous checkpoint · 2026-12-25
 
 The continuation resumed the existing PR. Both the feature and manual CI
 branch were at `b916a574150c12707c2e1bd0aef8d4b5d7681ec9`, tree
@@ -105,8 +142,8 @@ sample cannot establish exclusive access. The next desktop action is
 [read-only readiness](local-verification.md#desktop-coordination) after
 the coordinator verifies the test session. Keep physical DPI, recording,
 foreground interaction, visible idle and restore performance open.
-Do not merge or publish while these and the
-[policy and distribution gates](release-review.md) remain unresolved.
+Keep the native gate for source integration. Retain the
+[policy and distribution gates](release-review.md) for the owner before publication.
 
 ## Starting point, 2026-12-25
 

@@ -112,6 +112,7 @@ function Invoke-Desktop($core,[bool]$reserved) {
         $context=[FixtureWindow]::SetThreadDpiAwarenessContext(-4)
         if (!$context) { throw 'BLOCKED cannot establish physical screen coordinates' }
         $inputStamp=[DesktopState]::LastInput()
+        Assert-ReservedStart $reservation $initialWindow $inputStamp
         $checkTimer=[Diagnostics.Stopwatch]::StartNew()
         if (![DesktopState]::Quiet($inputStamp,[Environment]::TickCount64)) {
             throw 'BLOCKED recent or ambiguous desktop input'
@@ -175,21 +176,34 @@ function Assert-DesktopEvidence($desktop,$core) {
                     throw "Incomplete Stats images $case"
                 }
             }
-            if (!$expected -and $step.arguments[0] -ceq '--window-test') {
+            # Select required evidence by the driver plan, never by supplied argv.
+            if ($case -cin 'pointer','transitions','draft','dpi','mincontinuous','zero') {
+                $trace=[IO.File]::ReadAllLines("$folder/stdout.log")
+                $backend=Assert-WindowScenario $driver $case $step.arguments $trace
                 $startup=Read-JsonFile "$folder/startup.json"
-                $backend=if ($step.arguments[1] -clike 'opengl*') { 'OpenGL' } else { 'Direct3D 11' }
                 if ($startup.sha256 -cne $desktop.sha256 -or $startup.renderer -cne $backend -or $startup.dpi -ne 120) {
                     throw 'Unexpected startup fixture'
                 }
-                $trace=[IO.File]::ReadAllLines("$folder/stdout.log")
                 Assert-PresentRecord $startup $trace $step.ms
                 if ($case -ceq 'transitions') {
+                    $visible=Read-JsonFile "$folder/sample-1.json"
+                    $hidden=Read-JsonFile "$folder/sample-2.json"
+                    Assert-SurfaceTrace $visible $trace 1 $step.ms 2
+                    Assert-SurfaceTrace $hidden $trace 2 $step.ms 2
+                    Assert-TransitionDelivery $visible $hidden $trace
                     $restores=(Read-JsonFile "$folder/restores.json").restores
                     if ($restores.Count -ne 4) { throw 'Incomplete restore series' }
                     foreach ($n in 1..4) {
                         Assert-PresentRecord $restores[$n-1] $trace $step.ms $n
                     }
+                } elseif ($case -ceq 'draft') {
+                    $active=Read-JsonFile "$folder/sample-1.json"
+                    Assert-SurfaceTrace $active $trace 1 $step.ms 3
+                    if ($active.presents -lt 2 -or $active.seconds -lt 2 -or
+                        'simulated_draft_seconds=2' -cnotin $trace) { throw 'Countdown or expiry' }
                 }
+            } elseif (!$expected -and $step.arguments[0] -ceq '--window-test') {
+                throw 'Unexpected window fixture'
             }
             if ($case -cin 'zero','mincontinuous','draft') {
                 $numbers=if ($case -ceq 'draft') { 2,3 } else { 1 }

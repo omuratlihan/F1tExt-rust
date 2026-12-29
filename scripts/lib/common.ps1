@@ -256,7 +256,7 @@ function Get-Source {
 function Assert-DeliveryText {
     $names = (Read-Tool git.exe @('ls-files','-z','--others','--exclude-standard')).Split([char]0,[StringSplitOptions]::RemoveEmptyEntries)
     foreach ($name in $names) {
-        if ($name -cne '.github/workflows/windows-core.yml' -and $name -notmatch '\.(ps1|cs|md|toml|rs|txt|json)$') { throw "Unreviewed new file $name" }
+        if ($name -cnotin '.github/workflows/windows-core.yml','native/version.rc' -and $name -notmatch '\.(ps1|cs|md|toml|rs|txt|json)$') { throw "Unreviewed new file $name" }
         $text = $Utf8.GetString([IO.File]::ReadAllBytes("$Repo/$name"))
         if ($text -match '(?m)[ \t]+\r?$|^(?:<<<<<<<|>>>>>>>|=======)(?:\s|$)|\x00|\r(?!\n)' -or
             $text -notmatch '\n\z' -or $text[0] -eq [char]0xfeff) { throw "Encoding, conflict or whitespace $name" }

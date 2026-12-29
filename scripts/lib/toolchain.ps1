@@ -296,6 +296,7 @@ function Get-BuildEnvironment($rust,$native,[string]$buildTarget) {
     $build = @{
         RUSTUP_AUTO_INSTALL='0'; RUSTUP_TOOLCHAIN=$rust.toolchain; RUSTC="$($rust.bin)\rustc.exe"
         PATH="$($rust.bin);$bin;$sdk\bin\$ver\x64;$env:PATH"
+        F1TEXT_RC="$sdk\bin\$ver\x64\rc.exe"
         INCLUDE="$Repo\native\verification;$vc\include;$sdk\Include\$ver\ucrt;$sdk\Include\$ver\shared;$sdk\Include\$ver\um;$sdk\Include\$ver\winrt"
         LIB="$vc\lib\x64;$sdk\Lib\$ver\ucrt\x64;$sdk\Lib\$ver\um\x64"
         CC_x86_64_pc_windows_msvc="$bin\cl.exe"; CXX_x86_64_pc_windows_msvc="$bin\cl.exe"

@@ -1,13 +1,16 @@
-# F1tExt for Windows
+# F1tExt 1.0.0 for Windows
 
 Review recent matches, find shared games and manage the League of Legends
 client from one window. F1tExt runs on 64-bit Windows and uses Rust, Dear
 ImGui and FreeType. It supports Direct3D 11 and OpenGL.
 
-**This branch is under review.** [Previous releases](https://github.com/omuratlihan/F1tExt-rust/releases)
-predate this interface. The new build has no live-account or anti-cheat
-qualification. Use the [offline verification guide](docs/local-verification.md)
-to try the synthetic views without starting League.
+**Source candidate under review.** Version 1.0.0 identifies this source tree.
+There is no 1.0.0 installer or public binary here. The [earlier release](https://github.com/omuratlihan/F1tExt-rust/releases)
+predates this interface. See [what changed](CHANGELOG.md) and
+[the engineering checks](docs/autonomous-program.md). Native interaction,
+live compatibility and distribution require separate evidence.
+Use the [offline verification guide](docs/local-verification.md) to try
+synthetic views without connecting to League.
 
 ![Stats showing recent games, champion totals and previously encountered players](docs/stats-765.png)
 
@@ -113,18 +116,37 @@ Registration, approval and live compatibility have not been verified.
 The [feature and data inventory](docs/release-review.md) records the
 operations to withhold, including automated choices and account changes.
 
-## Build and check the source
+## Build and check 1.0.0 on Windows
 
 Use Rust 1.100.1 for `x86_64-pc-windows-msvc`, Visual Studio's **Desktop
 development with C++** workload, a Windows SDK and static x64 FreeType with
 brotli, bzip2, PNG and zlib. Set `VCPKG_ROOT` in PowerShell to the existing
-vcpkg installation. See [the verified Windows profile](docs/local-verification.md#local-profile-and-missing-prerequisites)
+vcpkg installation. Use an x64 Developer PowerShell where `rc.exe` is on
+the search path, or set `F1TEXT_RC` to the full path of the Windows SDK
+resource compiler in that shell. The verification scripts select and hash
+their own SDK tools. See [the verified Windows profile](docs/local-verification.md#local-profile-and-missing-prerequisites)
 for exact versions, dependencies and cache setup.
+
+From the source root, after preparing the pinned dependencies, run
 
 ```powershell
 cargo test --locked --offline
 cargo build --release --locked --offline
+& .\target\release\f1t-rust.exe --version
 ```
+
+With the default Cargo output directory the last command prints
+`F1tExt 1.0.0` and exits before client discovery. Windows file properties
+and **Settings → About F1tExt** show the same version. To inspect the UI
+offline, use the verified fixture commands below. Opening the EXE directly
+can apply saved actions to a running client.
+
+For an approved private installation, keep the supplied executable,
+licenses and notices together in a new user-writable folder. No service
+or driver installation is required. Keep previous builds separate and
+back up `%APPDATA%\F1tExt` with the app closed before switching versions.
+Remove the application folder to uninstall. Retain personal preferences
+and backups separately. See [recovery](docs/unreleased.md#recovery).
 
 For a private build with compiler path remapping, full lint, both test
 profiles and a sealed executable, use `scripts/verify-local.ps1 -Suite Core`.

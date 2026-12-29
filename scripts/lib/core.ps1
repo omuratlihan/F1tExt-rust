@@ -131,6 +131,7 @@ function Get-BuildRecord([string]$path,$native,[string]$targetDir) {
         throw 'Unexpected executable, linker, CRT or version'
     }
     $version=$Matches[1]
+    Assert-ProductVersion ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe)) $version
     Assert-SourceMappings $compile[0] $targetDir
     $image=[IO.File]::ReadAllBytes($exe)
     Assert-ReproducibleLink $image
@@ -141,6 +142,16 @@ function Get-BuildRecord([string]$path,$native,[string]$targetDir) {
         distributionScan='PASS'; mappedPaths=$true; reproducibleLink=$true
         nativeSearch=$search; libraries=@($imgui[0].linked_libs)+@($app[0].linked_libs)
         flags='+crt-static'; linker="$($native.bin)\link.exe"
+    }
+}
+
+function Assert-ProductVersion($info,[string]$version) {
+    $expected="$version.0"
+    if ($info.ProductName -cne 'F1tExt' -or $info.OriginalFilename -cne 'f1t-rust.exe' -or
+        $info.FileVersion -cne $version -or $info.ProductVersion -cne $version -or
+        ($info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart,$info.FilePrivatePart -join '.') -cne $expected -or
+        ($info.ProductMajorPart,$info.ProductMinorPart,$info.ProductBuildPart,$info.ProductPrivatePart -join '.') -cne $expected) {
+        throw 'Windows product metadata differs from Cargo'
     }
 }
 

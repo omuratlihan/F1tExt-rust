@@ -158,7 +158,7 @@ impl View {
                 ui.close_current_popup();
             }
         }
-        section(ui, "About F1tExt");
+        section(ui, concat!("About F1tExt · v", env!("CARGO_PKG_VERSION")));
         ui.text_disabled("Original developer · omur    © 2026 F1tExt-rust contributors");
         ui.text_wrapped(
             "Independent software. Riot Games does not endorse F1tExt. The views here belong to \

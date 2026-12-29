@@ -128,7 +128,7 @@ function Get-StagedSources($core,[array]$crates) {
         if ($key -cnotin $tracked) { throw 'Untracked source input' }
         $files.Add("project/$key",(Read-SourceBytes "$Repo/$key" $core.source.inputs[$key]))
     }
-    foreach ($key in 'README.md','docs/local-verification.md','docs/unreleased.md','docs/release-review.md') {
+    foreach ($key in 'README.md','CHANGELOG.md','docs/local-verification.md','docs/unreleased.md','docs/release-review.md') {
         if ($key -cnotin $tracked) { throw 'Missing source instructions' }
         $files.Add("project/$key",(Read-SourceText $Repo $core.source.head $key))
     }

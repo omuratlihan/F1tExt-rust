@@ -73,9 +73,9 @@ function ConvertFrom-SurfaceLine([string]$line) {
         expired=[long]$Matches[4]; redraws=[long]$Matches[5]; presents=[long]$Matches[6]; workers=[long]$Matches[7]}
 }
 
-function Assert-SurfaceTrace($counts,[string[]]$trace,[int]$number,[long]$runtimeMs) {
+function Assert-SurfaceTrace($counts,[string[]]$trace,[int]$number,[long]$runtimeMs,[int]$expected=0) {
     $lines=@($trace -cmatch '^sample seconds=')
-    $expected=if ($number -eq 1) { 1 } else { 3 }
+    if (!$expected) { $expected=if ($number -eq 1) { 1 } else { 3 } }
     if ($lines.Count -ne $expected -or $counts.seconds*1000 -gt $runtimeMs+1 -or
         (Get-Json $counts) -cne (Get-Json (ConvertFrom-SurfaceLine $lines[$number-1]))) {
         throw 'Sample disagrees with renderer trace'
@@ -164,6 +164,30 @@ function Assert-PresentRecord($record,[string[]]$trace,[long]$runtimeMs,[int]$cy
     throw 'Missing or invalid observed present interval'
 }
 
+function Assert-WindowScenario([string]$group,[string]$case,[string[]]$argv,[string[]]$trace) {
+    $gl=$group -ceq 'gl' -or $group.StartsWith('gl-')
+    $backend=if ($gl) { 'OpenGL' } else { 'Direct3D 11' }
+    $mode=switch -CaseSensitive ($case) {
+        transitions { if ($gl) { 'opengl-active' } else { 'active' } }
+        { $_ -cin 'mincontinuous','zero' } { if ($gl) { 'opengl-continuous' } else { 'continuous' } }
+        { $_ -cin 'draft','dpi','pointer' } { if ($gl) { 'opengl' } else { 'idle' } }
+        default { throw 'Unknown window case' }
+    }
+    $observed=@($trace -cmatch '^Renderer:')
+    if ($argv.Count -ne 2 -or $argv[0] -cne '--window-test' -or $argv[1] -cne $mode -or
+        $observed.Count -ne 1 -or $observed[0] -cne "Renderer: $backend") {
+        throw 'Unexpected window mode or renderer'
+    }
+    $backend
+}
+
+function Assert-TransitionDelivery($visible,$hidden,[string[]]$trace) {
+    if (!$visible.workers -or !$visible.presents -or !$hidden.workers -or $hidden.presents -or
+        $hidden.expired -or $hidden.seconds -lt 1 -or @($trace -cmatch '^resize .*minimized=Some\(true\)').Count -lt 5) {
+        throw 'Missing worker traffic, presentation or minimized delivery'
+    }
+}
+
 function Test-Events([bool]$gl) {
     $active = if ($gl) { 'opengl-active' } else { 'active' }
     $idle = if ($gl) { 'opengl' } else { 'idle' }
@@ -189,10 +213,7 @@ function Test-Events([bool]$gl) {
         $hidden = Stop-Sample 2
         Send-FixtureMessage 16
         Confirm-FixtureExit
-        if (!$visible.workers -or !$visible.presents -or !$hidden.workers -or $hidden.presents -or
-            $hidden.expired -or $hidden.seconds -lt 1 -or @(@(Get-Trace) -cmatch '^resize .*minimized=Some\(true\)').Count -lt 5) {
-            throw 'Missing worker traffic, presentation or minimized delivery'
-        }
+        Assert-TransitionDelivery $visible $hidden @(Get-Trace)
     }
     Invoke-Fixture draft @('--window-test',$idle) '{}' {
         Set-Scale 1

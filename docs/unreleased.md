@@ -1,4 +1,4 @@
-# F1tExt for Windows · Unreleased
+# F1tExt for Windows · 1.0.0 source candidate
 
 [Visual changes](ux/README.md) · [Usage](../README.md) · [Qualification](autonomous-program.md)
 
@@ -40,7 +40,7 @@
 
 ## Before any rollout
 
-This work has no new public version. Do not substitute the earlier release or
+No 1.0.0 binary has been published. Do not substitute the earlier release or
 its test results for this build. Offscreen examples use synthetic data.
 Review [automation, account actions, League Client API use, registration
 and redistribution obligations](release-review.md). Confirm both renderers on an isolated Windows
