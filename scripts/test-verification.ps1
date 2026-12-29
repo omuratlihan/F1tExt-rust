@@ -367,6 +367,48 @@ function Test-DesktopMetrics {
     Assert-PresentRecord $record $trace 1800 2
 }
 
+function Test-LaunchHandoff {
+    # Script the samples in order without consulting or changing the desktop.
+    $initialWindow=[IntPtr]41
+    $hwnd=[IntPtr]42
+    $reservation=@{foregroundPid=101}
+    $proc=@{Id=102}
+    $terminal=@{window=$initialWindow; owner=101; elapsed=0}
+    $fixture=@{window=$hwnd; owner=102; elapsed=25}
+    $observations=[Collections.Generic.Queue[object]]::new()
+    $events=[Collections.Generic.List[string]]::new()
+    function Read-LaunchForeground($timer) {
+        $sample=$observations.Dequeue()
+        if ($sample -is [string]) { throw $sample }
+        $sample
+    }
+    function Write-Step([string]$message) { $events.Add($message) }
+    $observations.Enqueue($terminal)
+    $observations.Enqueue($fixture)
+    $observations.Enqueue($terminal)
+    Wait-FixtureActivation
+    Confirm-Control 'one way terminal to fixture handoff' ($observations.Count -eq 1 -and
+        $events.Count -eq 2 -and $events[0] -clike '*foreground=coordinator*' -and
+        $events[1] -clike '*foreground=fixture*')
+    $observations.Clear()
+    foreach ($case in @(
+        @{label='different terminal window'; sample=@{window=[IntPtr]44; owner=101; elapsed=0}}
+        @{label='terminal PID changed'; sample=@{window=$initialWindow; owner=104; elapsed=0}}
+        @{label='fixture handle reused'; sample=@{window=$hwnd; owner=104; elapsed=0}}
+        @{label='unrelated foreground'; sample=@{window=[IntPtr]45; owner=103; elapsed=0}}
+    )) {
+        $observations.Enqueue($case.sample)
+        Confirm-Refusal "launch $($case.label)" { Wait-FixtureActivation } 'BLOCKED unexpected foreground during launch'
+    }
+    $observations.Enqueue(@{window=$hwnd; owner=102; elapsed=1500})
+    Confirm-Refusal 'launch after activation deadline' { Wait-FixtureActivation } 'BLOCKED fixture never activated'
+    $observations.Enqueue($terminal)
+    $observations.Enqueue('BLOCKED unexpected desktop input')
+    $observations.Enqueue($fixture)
+    Confirm-Refusal 'launch input cancels pending handoff' { Wait-FixtureActivation } 'BLOCKED unexpected desktop input'
+    Confirm-Control 'no launch replay after invalidation' ($observations.Count -eq 1)
+}
+
 function Test-OwnerHandoff($record) {
     # No real desktop APIs, coordinator directory or machine-wide mutex.
     function Assert-DesktopForeground([IntPtr]$window,[int]$ownerId) {
@@ -696,6 +738,7 @@ $null=Invoke-Attempt tooling 'Controlled negative suite' {
     Test-DesktopMetrics
     Test-StatsContract
     Test-DesktopLease
+    Test-LaunchHandoff
     Test-ProductVersion
     Test-DistributionInputs
     Test-SourceStaging

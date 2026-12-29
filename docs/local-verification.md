@@ -149,6 +149,14 @@ snapshot. It grants no permission. Process names cannot identify every
 agent or script. Desktop repeats the checks, including before launching a
 child and immediately before acting on a verified target.
 
+When a fixture first becomes visible, the original reserved window may
+still be in front. The driver waits up to 1.5 seconds for the initial
+handoff while checking the exact window owners, reservation, input and
+lease. It never requests focus or posts messages during this wait. Unknown
+windows, changed ownership and input cancel the run. After the first handoff
+the normal foreground checks apply immediately. Inspect `actions.log` and
+`stdout.log` in the affected case directory on failure.
+
 Both projects should acquire `Global\AI-Desktop-Test-Coordinator` without
 waiting and atomically create `lease.json` in the same directory. Hold both
 until cleanup. The file records project, PID, machine, session and expiry.

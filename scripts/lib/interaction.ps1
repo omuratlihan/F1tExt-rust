@@ -20,8 +20,7 @@ function Get-Trace {
     finally { $reader.Dispose() }
 }
 
-function Confirm-FixtureWindow {
-    Assert-Idle
+function Get-FixtureThread {
     [uint32]$owner = 0
     $proc.Refresh()
     $thread = [FixtureWindow]::GetWindowThreadProcessId($hwnd,[ref]$owner)
@@ -30,6 +29,55 @@ function Confirm-FixtureWindow {
         $proc.SessionId -ne $lease.owner.session) {
         throw 'BLOCKED lost fixture visibility or ownership'
     }
+    $thread
+}
+
+function Read-LaunchForeground([Diagnostics.Stopwatch]$timer) {
+    Assert-DesktopAvailable
+    Assert-UnchangedInput
+    $null=Get-FixtureThread
+    if ([FixtureWindow]::IsIconic($hwnd)) { throw 'BLOCKED minimized during launch' }
+    $window=[DesktopState]::GetForegroundWindow()
+    [uint32]$owner=0
+    if (!$window -or ![FixtureWindow]::GetWindowThreadProcessId($window,[ref]$owner)) {
+        throw 'BLOCKED unknown foreground during launch'
+    }
+    Assert-ActionAuthorization
+    @{window=$window; owner=$owner; elapsed=$timer.ElapsedMilliseconds}
+}
+
+function Wait-FixtureActivation {
+    # A visible window can still be waiting for activation. Only the original
+    # coordinator may remain in front until the first handoff. Never request
+    # focus, send input here, or use this wait to recover a lost foreground.
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    $waiting=$false
+    try {
+        while ($true) {
+            $seen=Read-LaunchForeground $timer
+            if ($seen.elapsed -ge 1500) { throw 'BLOCKED fixture never activated' }
+            if ($seen.window -eq $hwnd -and $seen.owner -eq $proc.Id) {
+                Write-Step "launch foreground=fixture afterVisibilityMs=$($timer.ElapsedMilliseconds)"
+                return
+            }
+            if ($seen.window -ne $initialWindow -or $seen.owner -ne $reservation.foregroundPid) {
+                throw 'BLOCKED unexpected foreground during launch'
+            }
+            if (!$waiting) {
+                Write-Step 'launch foreground=coordinator awaiting initial activation'
+                $waiting=$true
+            }
+            Start-Sleep -Milliseconds 20
+        }
+    } catch {
+        Write-Step "launch stopped afterVisibilityMs=$($timer.ElapsedMilliseconds)"
+        throw
+    }
+}
+
+function Confirm-FixtureWindow {
+    Assert-Idle
+    $thread=Get-FixtureThread
     $iconic=[FixtureWindow]::IsIconic($hwnd)
     if ($iconic) { Assert-DesktopForeground $initialWindow $reservation.foregroundPid }
     else { Assert-DesktopForeground $hwnd $proc.Id }
@@ -378,6 +426,7 @@ function Invoke-Fixture([string]$caseName,[string[]]$mode,[string]$contents,[scr
             if ($watch.Elapsed.TotalSeconds -gt 20) { throw 'BLOCKED owned visible fixture unavailable' }
             Start-Sleep -Milliseconds 30
         } while ($true)
+        Wait-FixtureActivation
         Confirm-FixtureWindow
         $null = Wait-Receipt 0 "^Renderer: $renderer$" 10000
         $dpi = [FixtureWindow]::GetDpiForWindow($hwnd)
