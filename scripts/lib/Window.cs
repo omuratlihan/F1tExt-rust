@@ -60,6 +60,31 @@ public static class FixtureWindow {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd,int cmd);
+  [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint pid);
+
+  // A human coordinator can only delegate to one pinned verifier process.
+  // In particular, no signed-to-unsigned conversion may select ASFW_ANY.
+  public static bool PermitVerifier(System.Diagnostics.Process verifier) {
+    return verifier.Id > 0 && !verifier.HasExited && AllowSetForegroundWindow((uint)verifier.Id);
+  }
+
+  // Only the owner terminal -> newly shown/restored fixture transition.
+  // Recheck the two identities and the input sample at the Win32 call.
+  public static bool ActivateFixture(IntPtr terminal, uint terminalPid, IntPtr target,
+                                    uint childPid, uint stamp, string size) {
+    uint source = 0, destination = 0;
+    var info = new DesktopState.Info { cb = Marshal.SizeOf<DesktopState.Info>() };
+    uint thread = GetWindowThreadProcessId(terminal, out source);
+    return thread != 0 && source == terminalPid && terminal != target &&
+           DesktopState.GetGUIThreadInfo(thread, ref info) && info.active == terminal &&
+           info.menu == IntPtr.Zero && info.move == IntPtr.Zero && info.capture == IntPtr.Zero &&
+           IsWindowVisible(target) && !IsIconic(target) && Size(target) == size &&
+           GetDpiForWindow(target) == 120 &&
+           GetWindowThreadProcessId(target, out destination) != 0 && destination == childPid &&
+           stamp != 0 && DesktopState.LastInput() == stamp &&
+           DesktopState.GetForegroundWindow() == terminal && SetForegroundWindow(target);
+  }
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern IntPtr GetDpiAwarenessContextForProcess(IntPtr process);

@@ -116,6 +116,24 @@ only if the desktop is available.
 pwsh -NoProfile -File scripts/desktop-owner.ps1
 ```
 
+If Windows has kept the terminal in front of visible test windows, the
+operator can use `-VerifierPid` with the positive PID supplied by the
+independent verifier. The verifier uses a dedicated PowerShell 7.6 process
+and runs the Desktop script in that same process after the reservation
+appears. Here `$id` is the full Core receipt ID.
+
+```powershell
+& .\scripts\verify-local.ps1 -Suite Desktop -CoreId $id -DesktopReserved
+```
+
+The PID is the one from that process's `$PID`, never a PID copied from
+the lease. The helper pins the process before the challenge, then checks
+the lease identity, session, lifetime, terminal and unchanged input before
+asking Windows to [permit that one process](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-allowsetforegroundwindow).
+If Windows refuses, the helper withdraws the reservation. Exit the
+dedicated verifier process at the end of the attempt. The reservation
+format, ownership checks and 30-minute limit are unchanged.
+
 Leave the terminal open and foreground with no input. After 11 seconds
 the helper records the foreground process, exact HWND and last input
 timestamp. It never takes the verifier lease, launches F1tExt or sends
@@ -149,13 +167,20 @@ snapshot. It grants no permission. Process names cannot identify every
 agent or script. Desktop repeats the checks, including before launching a
 child and immediately before acting on a verified target.
 
-When a fixture first becomes visible, the original reserved window may
-still be in front. The driver waits up to 1.5 seconds for the initial
-handoff while checking the exact window owners, reservation, input and
-lease. It never requests focus or posts messages during this wait. Unknown
-windows, changed ownership and input cancel the run. After the first handoff
-the normal foreground checks apply immediately. Inspect `actions.log` and
-`stdout.log` in the affected case directory on failure.
+When a fixture first becomes visible or returns from a deliberate
+`SW_MINIMIZE`, the original reserved terminal may still be in front.
+The driver allows up to 1.5 seconds for handoff. On the host, after
+200 ms with the same terminal, the verifier can make one
+[activation request](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow)
+for the exact visible fixture. It checks the lease, reservation, input
+stamp, both window owners, DPI and client size. It sends no test messages
+until it observes the fixture in front and verifies keyboard focus.
+Refusal, a different foreground window, changed input or lost ownership
+stops the run. It never tries to recover lost focus during interaction.
+`SW_MINIMIZE` must return foreground to the coordinator. The separate
+`SW_SHOWMINNOACTIVE` timer and CPU cases must keep the same fixture in
+front while iconic. Both require an empty client area. Inspect
+`actions.log` and `stdout.log` in the affected case on failure.
 
 Both projects should acquire `Global\AI-Desktop-Test-Coordinator` without
 waiting and atomically create `lease.json` in the same directory. Hold both

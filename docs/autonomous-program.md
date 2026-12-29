@@ -26,12 +26,23 @@ fixture was visible but had no focus in its first three frames. The driver
 stopped before sending input to it. The foreground owner at that instant
 was not recorded. The interrupted run remains invalid for acceptance.
 
-The driver now distinguishes initial visibility from activation. It can
-wait briefly while the exact coordinator is still in front. Eight new
-offline checks cover the handoff, unexpected ownership, input changes and
-the deadline. This changes verification only. All 157 previous tooling
-controls remain in the suite. A fresh attended reservation is necessary
-for a complete run. See [the procedure](local-verification.md#attended-host-reservation).
+The next driver distinguished visibility from activation. On
+`90eedb8755f8da8d1884da83b3fb45d6bddc4bc4` local Core passed 229 tests
+per profile and all 165 tooling checks passed. The EXE matched the
+first one byte for byte. During a fresh reservation the original terminal
+remained in front for the 1.5-second observation period. No message went
+to Preferences. Each attempt stopped in group three after 18 expected
+outcomes, including three deliberate rejections. The two interrupted
+receipts and their cleanup records are separate from acceptance.
+
+The [attended procedure](local-verification.md#attended-host-reservation)
+now supports a Windows handoff to one identified verifier. Only initial
+show and deliberate restore permit an activation request. Historic traces
+also showed distinct foreground owners for the two minimize commands.
+The driver checks each separately. Fourteen additional offline controls
+cover these changes. The 179 controls include all 157 original checks.
+The application and its dependencies are unchanged. PR #3 records the
+final run and engineering status.
 
 ### First 1.0.0 source checkpoint · 2026-12-29
 

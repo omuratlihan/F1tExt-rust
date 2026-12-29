@@ -46,41 +46,74 @@ function Read-LaunchForeground([Diagnostics.Stopwatch]$timer) {
     @{window=$window; owner=$owner; elapsed=$timer.ElapsedMilliseconds}
 }
 
-function Wait-FixtureActivation {
-    # A visible window can still be waiting for activation. Only the original
-    # coordinator may remain in front until the first handoff. Never request
-    # focus, send input here, or use this wait to recover a lost foreground.
+function Request-FixtureActivation([string]$size) {
+    Assert-DesktopAvailable
+    $terminal=[Diagnostics.Process]::GetProcessById($reservation.foregroundPid)
+    try {
+        if ($terminal.SessionId -ne $lease.owner.session -or
+            $terminal.ProcessName -notin 'WindowsTerminal','WindowsTerminalPreview','conhost') {
+            throw 'BLOCKED coordinator is not the reserved terminal'
+        }
+    } finally { $terminal.Dispose() }
+    $null=Get-FixtureThread
+    Assert-ReservedStart $reservation $initialWindow ([DesktopState]::LastInput())
+    Assert-ActionAuthorization
+    if (![FixtureWindow]::ActivateFixture($initialWindow,$reservation.foregroundPid,
+            $hwnd,$proc.Id,$inputStamp,$size)) {
+        throw 'BLOCKED Windows handoff declined or target changed'
+    }
+}
+
+function Wait-FixtureActivation([string]$size,[switch]$Restore) {
+    # Enter only after initial visibility or an explicit restore from the
+    # coordinator. A foreground loss during normal use always invalidates the run.
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $waiting=$false
+    $requested=$false
+    $phase=if ($Restore) { 'restore' } else { 'launch' }
     try {
         while ($true) {
             $seen=Read-LaunchForeground $timer
             if ($seen.elapsed -ge 1500) { throw 'BLOCKED fixture never activated' }
             if ($seen.window -eq $hwnd -and $seen.owner -eq $proc.Id) {
-                Write-Step "launch foreground=fixture afterVisibilityMs=$($timer.ElapsedMilliseconds)"
+                Write-Step "$phase foreground=fixture afterVisibilityMs=$($timer.ElapsedMilliseconds)"
                 return
             }
             if ($seen.window -ne $initialWindow -or $seen.owner -ne $reservation.foregroundPid) {
                 throw 'BLOCKED unexpected foreground during launch'
             }
             if (!$waiting) {
-                Write-Step 'launch foreground=coordinator awaiting initial activation'
+                Write-Step "$phase foreground=coordinator awaiting activation"
                 $waiting=$true
+            }
+            if (!$requested -and $seen.elapsed -ge 200 -and $reservation.environment -ceq 'HOST NATIVE') {
+                $requested=$true
+                Write-Step "$phase requesting one terminal to fixture handoff"
+                Request-FixtureActivation $size
             }
             Start-Sleep -Milliseconds 20
         }
     } catch {
-        Write-Step "launch stopped afterVisibilityMs=$($timer.ElapsedMilliseconds)"
+        Write-Step "$phase stopped afterVisibilityMs=$($timer.ElapsedMilliseconds)"
         throw
     }
+}
+
+function Assert-FixtureForeground([bool]$iconic,[int]$minimizeCommand) {
+    # SW_MINIMIZE activates the next window. SW_SHOWMINNOACTIVE leaves
+    # the current foreground untouched. Never accept either one arbitrarily.
+    if ($iconic -and $minimizeCommand -eq 6) {
+        Assert-DesktopForeground $initialWindow $reservation.foregroundPid
+    } elseif (!$iconic -or $minimizeCommand -eq 7) {
+        Assert-DesktopForeground $hwnd $proc.Id
+    } else { throw 'BLOCKED unexpected minimization' }
 }
 
 function Confirm-FixtureWindow {
     Assert-Idle
     $thread=Get-FixtureThread
     $iconic=[FixtureWindow]::IsIconic($hwnd)
-    if ($iconic) { Assert-DesktopForeground $initialWindow $reservation.foregroundPid }
-    else { Assert-DesktopForeground $hwnd $proc.Id }
+    Assert-FixtureForeground $iconic $state.minimizeCommand
     $geometry=[DesktopState]::Check($hwnd,$thread,0,0,$false)
     if ($state.transition) {
         if ($state.scaleSizes -and [FixtureWindow]::Size($hwnd) -cnotin $state.scaleSizes) {
@@ -136,7 +169,12 @@ function Confirm-FixtureExit {
 function Set-WindowMinimized([bool]$min,[int]$cmd=6,[int]$restoreCycle=0) {
     Assert-DesktopAvailable
     Confirm-FixtureWindow
-    if ($min) { $state.normal = [FixtureWindow]::Size($hwnd) } else { $cmd=9 }
+    if ([FixtureWindow]::IsIconic($hwnd) -eq $min) { throw 'BLOCKED unexpected minimize state' }
+    if ($min) {
+        if ($cmd -notin 6,7) { throw 'BLOCKED unknown minimize command' }
+        $state.minimizeCommand=$cmd
+        $state.normal = [FixtureWindow]::Size($hwnd)
+    } else { $cmd=9 }
     $state.transition = $true
     if ($restoreCycle) { $from=@(Get-Trace).Count }
     Assert-ActionAuthorization
@@ -155,7 +193,11 @@ function Set-WindowMinimized([bool]$min,[int]$cmd=6,[int]$restoreCycle=0) {
     }
     # Let activation and restore messages settle before freezing the next observation.
     Start-Sleep -Milliseconds 180
-    if ($min) { Complete-Transition '0x0' $true } else { Complete-Transition $state.normal }
+    if ($min) { Complete-Transition '0x0' $true } else {
+        if ($state.minimizeCommand -eq 6) { Wait-FixtureActivation $state.normal -Restore }
+        Complete-Transition $state.normal
+        $state.minimizeCommand=0
+    }
 }
 
 function Set-Scale([int]$key) {
@@ -414,7 +456,7 @@ function Invoke-Fixture([string]$caseName,[string[]]$mode,[string]$contents,[scr
     $trace = $prefs -or ($windowTest -and $caseName -in 'dpi','pointer') -or $driver -ceq 'stats-delivery'
     if ($trace) { $child.F1T_FIXTURE_TRACE='1' }
     $renderer = if ($mode -like '*opengl*') { 'OpenGL' } else { 'Direct3D 11' }
-    $state = @{transition=$true; exited=$false; scaleSizes=$null}
+    $state = @{transition=$true; exited=$false; scaleSizes=$null; minimizeCommand=0}
     Assert-Binary $core.artifact $exe
     Invoke-CommandStep $caseName $exe $mode $root -Cwd $root -Environment $child -Seconds 90 -BeforeStart { Assert-DesktopStart } -Interact {
         do {
@@ -426,7 +468,8 @@ function Invoke-Fixture([string]$caseName,[string[]]$mode,[string]$contents,[scr
             if ($watch.Elapsed.TotalSeconds -gt 20) { throw 'BLOCKED owned visible fixture unavailable' }
             Start-Sleep -Milliseconds 30
         } while ($true)
-        Wait-FixtureActivation
+        $size=if ($windowTest) { '956x700' } elseif ($mode[0] -ceq '--bot-test') { '765x560' } else { '785x522' }
+        Wait-FixtureActivation $size
         Confirm-FixtureWindow
         $null = Wait-Receipt 0 "^Renderer: $renderer$" 10000
         $dpi = [FixtureWindow]::GetDpiForWindow($hwnd)
@@ -441,12 +484,10 @@ function Invoke-Fixture([string]$caseName,[string[]]$mode,[string]$contents,[scr
             # fixture, with its own cache and no connection to a game client.
             Write-Record "$root/startup.json" ([ordered]@{observedMs=$watch.Elapsed.TotalMilliseconds
                 present=$present; renderer=$renderer; dpi=$dpi; sha256=$core.artifact.sha256})
-            $size='956x700'
         } else {
             if ($prefs) { $null=Wait-Frame 0 'size=785x522 scale=1 ' }
             if ($mode[0] -ceq '--patch-test') { $null=Wait-Receipt 0 '^Fixture rejected the first patch request$' }
             Start-Sleep -Milliseconds 300
-            $size=if ($mode[0] -ceq '--bot-test') { '765x560' } else { '785x522' }
         }
         Complete-Transition $size
         Set-LocationChecked 0

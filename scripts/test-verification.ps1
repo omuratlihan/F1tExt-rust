@@ -371,12 +371,17 @@ function Test-LaunchHandoff {
     # Script the samples in order without consulting or changing the desktop.
     $initialWindow=[IntPtr]41
     $hwnd=[IntPtr]42
-    $reservation=@{foregroundPid=101}
+    $reservation=@{foregroundPid=101;environment='HOST NATIVE'}
     $proc=@{Id=102}
     $terminal=@{window=$initialWindow; owner=101; elapsed=0}
     $fixture=@{window=$hwnd; owner=102; elapsed=25}
     $observations=[Collections.Generic.Queue[object]]::new()
     $events=[Collections.Generic.List[string]]::new()
+    $requests=[Collections.Generic.List[string]]::new()
+    function Request-FixtureActivation([string]$size) {
+        $requests.Add($size)
+        if ($size -ceq 'denied') { throw 'BLOCKED Windows handoff declined' }
+    }
     function Read-LaunchForeground($timer) {
         $sample=$observations.Dequeue()
         if ($sample -is [string]) { throw $sample }
@@ -407,6 +412,45 @@ function Test-LaunchHandoff {
     $observations.Enqueue($fixture)
     Confirm-Refusal 'launch input cancels pending handoff' { Wait-FixtureActivation } 'BLOCKED unexpected desktop input'
     Confirm-Control 'no launch replay after invalidation' ($observations.Count -eq 1)
+    Confirm-Control 'no activation during ordinary or invalid launch' ($requests.Count -eq 0)
+    $observations.Clear()
+    $late=@{window=$initialWindow; owner=101; elapsed=230}
+    $observations.Enqueue($late)
+    $observations.Enqueue($late)
+    $observations.Enqueue($fixture)
+    Wait-FixtureActivation '785x522'
+    Confirm-Control 'one activation for a delayed foreground handoff' (($requests -join ',') -ceq '785x522')
+    $observations.Enqueue($late)
+    $observations.Enqueue($fixture)
+    Wait-FixtureActivation '956x700' -Restore
+    Confirm-Control 'explicit restore confirms the fixture' (($requests -join ',') -ceq '785x522,956x700')
+    $observations.Enqueue($late)
+    $observations.Enqueue($fixture)
+    Confirm-Refusal 'denied activation ends the sequence' { Wait-FixtureActivation 'denied' } 'BLOCKED Windows handoff declined'
+    Confirm-Control 'no observation replay after denied activation' ($observations.Count -eq 1 -and $requests.Count -eq 3)
+    $observations.Clear()
+    $observations.Enqueue($late)
+    $observations.Enqueue(@{window=[IntPtr]45; owner=103; elapsed=300})
+    Confirm-Refusal 'changed owner after handoff request' { Wait-FixtureActivation '785x522' } 'BLOCKED unexpected foreground'
+    $reservation.environment='GUEST NATIVE'
+    $observations.Enqueue($late)
+    $observations.Enqueue($fixture)
+    Wait-FixtureActivation '785x522'
+    Confirm-Control 'no terminal handoff in guest' ($requests.Count -eq 4)
+
+    function Assert-DesktopForeground([IntPtr]$window,[int]$ownerId) {
+        if ($window -ne $expectedWindow -or $ownerId -ne $expectedPid) { throw 'BLOCKED unexpected foreground' }
+    }
+    $expectedWindow=$initialWindow
+    $expectedPid=101
+    Assert-FixtureForeground $true 6
+    Confirm-Refusal 'nonactivating minimize cannot change owner' { Assert-FixtureForeground $true 7 } 'BLOCKED unexpected foreground'
+    $expectedWindow=$hwnd
+    $expectedPid=102
+    Assert-FixtureForeground $true 7
+    Assert-FixtureForeground $false 0
+    Confirm-Refusal 'normal minimize requires coordinator' { Assert-FixtureForeground $true 6 } 'BLOCKED unexpected foreground'
+    Confirm-Refusal 'unsolicited minimization rejected' { Assert-FixtureForeground $true 0 } 'BLOCKED unexpected minimization'
 }
 
 function Test-OwnerHandoff($record) {
@@ -474,6 +518,15 @@ function Test-DesktopLease {
     Confirm-Refusal 'reserved input outside DWORD range' { Assert-ReservationRecord $record $session $now } 'BLOCKED missing or invalid'
     $record.inputStamp=[long]311
     Test-OwnerHandoff $record
+    $recipient=@{schema='desktop-lease/1';project='F1tExt';agent='verify-local'
+        machine=$record.machine;session=$record.session;environment=$record.environment
+        start=$now;expires=$record.expires;pid=[long]42}
+    Assert-VerifierLease $recipient $record 42 $now
+    Confirm-Refusal 'foreground grant requires named verifier' { Assert-VerifierLease $recipient $record 43 $now } 'BLOCKED'
+    Confirm-Refusal 'foreground grant rejects all processes' { Assert-VerifierLease $recipient $record -1 $now } 'BLOCKED'
+    Confirm-Refusal 'foreground grant rejects expired lease' { Assert-VerifierLease $recipient $record 42 $record.expires } 'BLOCKED'
+    $recipient.agent='other'
+    Confirm-Refusal 'foreground grant rejects other lease' { Assert-VerifierLease $recipient $record 42 $now } 'BLOCKED'
     $array = ConvertFrom-Json -NoEnumerate -AsHashtable -InputObject ("[" + (Get-Json $record) + "]")
     try { Assert-ReservationRecord $array $session $now; throw 'Accepted singleton array' }
     catch { if ($_.Exception.Message -notmatch 'BLOCKED invalid reservation root') { throw } }

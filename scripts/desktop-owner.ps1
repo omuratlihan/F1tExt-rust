@@ -1,7 +1,7 @@
 #requires -Version 7.6
 # Independent, attended coordinator. The verifier must never invoke this file.
 [CmdletBinding()]
-param()
+param([ValidateRange(1,2147483647)][int]$VerifierPid)
 . "$PSScriptRoot/lib/common.ps1"
 . "$PSScriptRoot/lib/lease.ps1"
 
@@ -38,6 +38,16 @@ try {
     }
 } finally { $terminal.Dispose() }
 
+if ($VerifierPid) {
+    # Keep the handle open across the human challenge and the entire lease.
+    $verifier=[Diagnostics.Process]::GetProcessById($VerifierPid)
+    $null=$verifier.SafeHandle
+    if ($VerifierPid -eq $PID -or $verifier.HasExited -or $verifier.SessionId -ne $session -or
+        $verifier.MainModule.FileName -ine [Environment]::ProcessPath) {
+        throw 'Expected an independent PowerShell verifier in this session.'
+    }
+    Write-Host "The named F1tExt verifier (PID $VerifierPid) may activate its own fixtures during this reservation."
+}
 Write-Host 'Only the human desktop coordinator may reserve this session.'
 Write-Host 'Confirm all users and agents have agreed to pause interactive work, including Stockfish Overlay.'
 Write-Host 'Check the desktop is clear, with the pointer parked at the far right. Keep this terminal open.'
@@ -86,12 +96,35 @@ try {
         if ([DesktopState]::LastInput() -ne $stamp -or ![DesktopState]::Interactive()) {
             throw 'Desktop input or access changed. Reservation withdrawn.'
         }
-        if (Test-Path -LiteralPath $marker) { $started=$true }
+        if (Test-Path -LiteralPath $marker) {
+            if ($VerifierPid -and !$started) {
+                # The verifier opens the lease before flushing its short JSON record.
+                Assert-PlainPath $marker
+                $probe=[IO.File]::Open($marker,'Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+                try { $empty=($probe.Length -eq 0) } finally { $probe.Dispose() }
+                if ($empty) {
+                    Assert-DesktopForeground $window $ownerId
+                    Start-Sleep -Milliseconds 25
+                    continue
+                }
+                $bytes=Read-ReservationBytes $marker
+                $candidate=ConvertFrom-Json -AsHashtable -NoEnumerate -InputObject ($Utf8.GetString($bytes))
+                Assert-NoDesktopCompetitor
+                Assert-VerifierLease $candidate $record $VerifierPid ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+                Assert-ReservedStart $record $window ([DesktopState]::LastInput())
+                if (![FixtureWindow]::PermitVerifier($verifier)) {
+                    throw 'Windows declined foreground delegation. The reservation is withdrawn.'
+                }
+                Write-Host "Windows accepted the handoff to verifier PID $VerifierPid."
+            }
+            $started=$true
+        }
         elseif ($started) { break }
         else { Assert-DesktopForeground $window $ownerId }
         Start-Sleep -Milliseconds 250
     }
 } finally {
     $stream.Dispose()
+    if ($VerifierPid) { $verifier.Dispose() }
     Write-Host 'Reservation closed. Check verifier results before resuming desktop work.'
 }

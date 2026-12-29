@@ -111,6 +111,21 @@ function Assert-DesktopLease($lease) {
     }
 }
 
+# The helper has already pinned the process named by the human. Never infer
+# a recipient from a lease file alone, even in an otherwise idle session.
+function Assert-VerifierLease($owner,$record,[int]$expectedPid,[long]$now) {
+    if ($owner -isnot [Collections.IDictionary] -or $expectedPid -le 0 -or
+        $owner.schema -cne 'desktop-lease/1' -or
+        $owner.project -cne 'F1tExt' -or $owner.agent -cne 'verify-local' -or
+        $owner.environment -cne 'HOST NATIVE' -or $record.environment -cne 'HOST NATIVE' -or
+        $owner.machine -cne $record.machine -or $owner.session -isnot [long] -or $owner.session -ne $record.session -or
+        $owner.pid -isnot [long] -or $owner.pid -ne $expectedPid -or
+        $owner.start -isnot [long] -or $owner.start -lt $record.start -or $owner.start -gt $now -or
+        $owner.expires -isnot [long] -or $owner.expires -ne $record.expires -or $owner.expires -le $now) {
+        throw 'BLOCKED unexpected foreground recipient or lease'
+    }
+}
+
 function Assert-ReservedStart($record,[IntPtr]$window,[uint32]$stamp) {
     Assert-DesktopForeground $window $record.foregroundPid
     if ($record.Contains('foregroundHwnd')) {
