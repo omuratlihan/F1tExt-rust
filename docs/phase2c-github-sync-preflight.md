@@ -2,7 +2,7 @@
 
 December 20, 2026 · [Roadmap](rust-migration-roadmap.md) · [Verification matrix](phase1-verification-matrix.md)
 
-**Synchronization passed.** On December 20 the [remote integration branch](https://github.com/omuratlihan/F1tExt-rust/tree/ci/f1text-core-draft)
+**Synchronization passed.** On December 20 the [remote integration branch](https://github.com/omuratlihan/F1tExt-rust/tree/2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4)
 and local branch both reached [`2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4`](https://github.com/omuratlihan/F1tExt-rust/commit/2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4).
 The initial December 20 review cleared the content but blocked publication
 under the explicit hold. Automatic integration activity could not be ruled
@@ -155,7 +155,7 @@ branches stayed local. The existing tag and `main` were unchanged.
 
 `git ls-remote` and the authenticated branch API agreed on the full SHA.
 The API also confirmed the parent and tree above. GitHub's
-[comparison with main](https://github.com/omuratlihan/F1tExt-rust/compare/main...ci/f1text-core-draft)
+[comparison with the December 20 main](https://github.com/omuratlihan/F1tExt-rust/compare/199da0e311e98fe193295783f24b15e0193e6207...2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4)
 reported 12 commits ahead, zero behind and 63 changed paths.
 
 | Automatic activity | GitHub observations after the push |

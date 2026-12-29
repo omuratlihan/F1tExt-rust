@@ -161,9 +161,14 @@ pub fn capture(case: &str, model: &mut Model, view: &mut View) -> Result<(), Str
     } else {
         response
     };
+    let lines = &monitor.feedback.lines;
     if script.writes.len() != 1
-        || monitor.feedback.lines.len() != 1
-        || monitor.feedback.lines[0].outcome != expected
+        || lines.len() != if case == "confirmed" { 2 } else { 1 }
+        || lines[0].outcome != expected
+        || (case == "confirmed"
+            && (lines[0].label != "Ready check accepted"
+                || lines[1].label != "Auto accept"
+                || lines[1].outcome != response))
         || updates > 3
         || !monitor.feedback.visible(&model.draft)
     {

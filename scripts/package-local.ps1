@@ -18,6 +18,6 @@ $null=Invoke-Attempt package 'Build private local candidate from verified bytes'
     $run.archive=Get-Sha $archive
     [IO.File]::WriteAllText("$archive.sha256",$run.archive)
     $run.inventory=Get-TextHash ($Utf8.GetString($files['inventory.json']))
-    Assert-CurrentCore $pair.core
+    Assert-CoreLink $pair.core $run.coreSeal
     Write-Host "$archive SHA256=$($run.archive)"
 }

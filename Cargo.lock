@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "f1t-rust"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cc",
  "chrono",

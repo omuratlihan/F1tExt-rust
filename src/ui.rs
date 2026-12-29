@@ -1,3 +1,13 @@
+mod account;
+#[cfg(test)]
+mod interaction;
+mod navigation;
+mod play;
+mod settings;
+mod statistics;
+mod tools;
+pub use navigation::Tab;
+
 use crate::champ_select::{Action as Draft, Panel as DraftPanel};
 use crate::controls::Action;
 use crate::game::{Action as Lobby, POSITIONS};
@@ -5,7 +15,7 @@ use crate::palette;
 use crate::preferences::{CloseAction, SaveState};
 use crate::private_room::{Bot, Bots, RoomMode};
 use crate::stats::{self, Job, Model};
-use imgui::{StyleColor, TableFlags as T, Ui, WindowFlags};
+use imgui::{StyleColor, TableFlags as T, Ui};
 
 pub fn theme(s: &mut imgui::Style) {
     s.window_padding = [4., 3.];
@@ -14,24 +24,24 @@ pub fn theme(s: &mut imgui::Style) {
     s.item_inner_spacing = [4., 3.];
     s.cell_padding = [4., 2.];
     s.scrollbar_size = 13.;
-    s.grab_min_size = 16.;
+    s.grab_min_size = 14.;
     s.window_border_size = 1.;
     s.child_border_size = 1.;
     s.popup_border_size = 1.;
     s.frame_border_size = 1.;
-    s.tab_border_size = 1.;
-    s.window_rounding = 0.;
-    s.child_rounding = 0.;
-    s.popup_rounding = 0.;
-    s.frame_rounding = 0.;
-    s.scrollbar_rounding = 0.;
-    s.grab_rounding = 0.;
-    s.tab_rounding = 0.;
+    s.tab_border_size = 0.;
+    s.window_rounding = 4.;
+    s.child_rounding = 4.;
+    s.popup_rounding = 5.;
+    s.frame_rounding = 3.;
+    s.scrollbar_rounding = 5.;
+    s.grab_rounding = 3.;
+    s.tab_rounding = 4.;
     s.button_text_align = [0.5, 0.5];
     s.selectable_text_align = [0.5, 0.5];
-    s.anti_aliased_lines = false;
+    s.anti_aliased_lines = true;
     s.anti_aliased_lines_use_tex = false;
-    s.anti_aliased_fill = false;
+    s.anti_aliased_fill = true;
     palette::apply(s);
 }
 
@@ -58,41 +68,44 @@ fn cells(ui: &Ui, values: &[String]) {
         ui.text(v);
     }
 }
-fn result(ui: &Ui, win: bool) {
-    ui.text_colored(
-        if win { palette::WIN } else { palette::LOSS },
-        if win { "Win" } else { "Loss" },
-    );
-}
-
-fn short_number(value: u64) -> String {
-    if value >= 1000 {
-        format!("{:.1}k", value as f64 / 1000.)
+fn status_color(message: &str) -> palette::Color {
+    let text = message.to_ascii_lowercase();
+    let includes = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if includes(&[
+        "unknown",
+        "unverified",
+        "unconfirmed",
+        "timeout",
+        "may have",
+        "waiting",
+    ]) {
+        palette::PENDING
+    } else if includes(&[
+        "fail",
+        "could not",
+        "error",
+        "rejected",
+        "not sent",
+        "not queued",
+        "not saved",
+        "unavailable",
+        "denied",
+        "client returned http",
+        "timed out",
+        "invalid ",
+    ]) {
+        palette::STATUS_ERROR
     } else {
-        value.to_string()
+        // Free-form notices cannot establish success. Confirmed operations have typed outcomes.
+        palette::STATUS
     }
 }
 
 fn status(ui: &Ui, message: &str) {
-    if message.is_empty() {
-        return;
+    if !message.is_empty() {
+        let _color = ui.push_style_color(StyleColor::Text, status_color(message));
+        ui.text_wrapped(message);
     }
-    let text = message.to_ascii_lowercase();
-    let color = if ["fail", "could not", "error"]
-        .iter()
-        .any(|word| text.contains(word))
-    {
-        palette::STATUS_ERROR
-    } else if ["completed", "updated", "deleted", "sent", "exported"]
-        .iter()
-        .any(|word| text.contains(word))
-    {
-        palette::STATUS_SUCCESS
-    } else {
-        palette::STATUS
-    };
-    let _color = ui.push_style_color(StyleColor::Text, color);
-    ui.text_wrapped(message);
 }
 
 // Draw instead of the tabs so a previous popup, disabled group or input losing
@@ -136,40 +149,132 @@ pub fn save_failure(ui: &Ui, error: &str, open: bool) -> Option<CloseAction> {
 }
 
 fn section(ui: &Ui, label: &str) {
-    // Match the C++ reference's SeparatorText geometry.
-    const PAD_X: f32 = 20.;
-    const PAD_Y: f32 = 3.;
-    const THICKNESS: f32 = 3.;
+    ui.spacing();
+    ui.text_colored(palette::ACCENT, label);
+    ui.same_line_with_spacing(0., 10.);
     let [x, y] = ui.cursor_screen_pos();
-    let width = ui.content_region_avail()[0];
-    let [text_width, text_height] = ui.calc_text_size(label);
-    let height = text_height + 2. * PAD_Y;
-    let middle = (y + height * 0.5).ceil();
-    let style = ui.clone_style();
-    let gap = style.item_spacing[0];
-    let draw = ui.get_window_draw_list();
-    let [r, g, b, a] = style.colors[StyleColor::Separator as usize];
-    let color = [r, g, b, a * style.alpha];
-    draw.add_line([x, middle], [x + PAD_X - gap, middle], color)
-        .thickness(THICKNESS)
+    let width = ui.content_region_avail()[0].max(0.);
+    let h = ui.text_line_height();
+    let middle = y + (h * 0.5).floor();
+    ui.get_window_draw_list()
+        .add_line([x, middle], [x + width, middle], palette::RULE)
         .build();
-    let end = x + PAD_X + text_width + gap;
-    if end < x + width {
-        draw.add_line([end, middle], [x + width, middle], color)
-            .thickness(THICKNESS)
-            .build();
-    }
-    let [r, g, b, a] = style.colors[StyleColor::Text as usize];
-    draw.add_text([x + PAD_X, y + PAD_Y], [r, g, b, a * style.alpha], label);
-    ui.dummy([width, height]);
+    ui.dummy([width, h]);
 }
 
 fn help(ui: &Ui, description: &str) {
     ui.same_line();
     ui.text_disabled("(?)");
-    if ui.is_item_hovered() {
-        ui.tooltip_text(description);
+    if ui.is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
+        ui.tooltip(|| {
+            let _wrap = ui.push_text_wrap_pos_with_pos(360.);
+            ui.text_wrapped(description);
+        });
     }
+}
+
+fn cancel(ui: &Ui) -> bool {
+    let clicked = ui.button("Cancel");
+    ui.set_item_default_focus();
+    clicked || ui.is_key_pressed_no_repeat(imgui::Key::Escape)
+}
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+#[derive(Debug, PartialEq)]
+struct ReviewedEntry {
+    kind: &'static str,
+    id: String,
+    name: String,
+    hidden: bool,
+}
+
+impl ReviewedEntry {
+    fn label(&self) -> String {
+        // Keep raw IDs and names in the snapshot. Only the rendered label
+        // may replace a newline or tab with a space.
+        let suffix = if self.hidden { " (hidden)" } else { "" };
+        let name = self.name.replace(char::is_control, " ");
+        format!("{} · {name}{suffix}", self.kind)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct DeletionPreview {
+    target: String,
+    hidden: usize,
+    entries: Vec<ReviewedEntry>,
+}
+
+struct PendingDeletion {
+    account: u64,
+    action: crate::builds::Action,
+    review: Option<DeletionPreview>,
+}
+
+fn review_targets<T: Eq + std::hash::Hash + ToString>(
+    targets: &std::collections::HashSet<T>,
+    rows: &[(T, String)],
+    filter: &str,
+    kind: &'static str,
+    review: &mut DeletionPreview,
+) -> Option<()> {
+    // Use list order, including hidden rows. Never silently collapse two
+    // different entries into the single ID a write would address.
+    let mut seen = std::collections::HashSet::new();
+    for (key, name) in rows.iter().filter(|(key, _)| targets.contains(key)) {
+        if !seen.insert(key) {
+            return None;
+        }
+        let hidden = !filter.is_empty() && !name.to_lowercase().contains(filter);
+        review.hidden += usize::from(hidden);
+        review.entries.push(ReviewedEntry {
+            kind,
+            id: key.to_string(),
+            name: name.clone(),
+            hidden,
+        });
+    }
+    (seen.len() == targets.len()).then_some(())
+}
+
+fn deletion_summary(
+    action: &crate::builds::Action,
+    lists: &crate::builds::Lists,
+    filter: &str,
+) -> Option<DeletionPreview> {
+    use crate::builds::Action::*;
+    let (sets, runes) = action.deletion_counts();
+    let items = counted(sets, "item set", "item sets");
+    let pages = counted(runes, "rune page", "rune pages");
+    let target = match (sets, runes) {
+        (0, 0) => return None,
+        (0, _) => pages,
+        (_, 0) => items,
+        _ => format!("{items} and {pages}"),
+    };
+    let filter = filter.trim().to_lowercase();
+    let mut review = DeletionPreview {
+        target,
+        hidden: 0,
+        entries: Vec::with_capacity(sets + runes),
+    };
+    if let DeleteSets(ids) | DeleteImported(ids, _) = action {
+        review_targets(ids, &lists.sets, &filter, "Item set", &mut review)?;
+    }
+    if let DeleteRunes(ids) | DeleteImported(_, ids) = action {
+        review_targets(ids, &lists.runes, &filter, "Rune page", &mut review)?;
+    }
+    Some(review)
+}
+
+fn primary(ui: &Ui, label: &str) -> bool {
+    let _base = ui.push_style_color(StyleColor::Button, [0.09, 0.34, 0.34, 1.]);
+    let _hover = ui.push_style_color(StyleColor::ButtonHovered, [0.12, 0.43, 0.42, 1.]);
+    let _border = ui.push_style_color(StyleColor::Border, [0.18, 0.54, 0.51, 1.]);
+    ui.button(label)
 }
 
 fn inline_slider(
@@ -293,303 +398,6 @@ impl BotSelection {
     }
 }
 
-fn game(ui: &Ui, m: &Model, view: &mut View, loading: Option<&str>, error: &str) -> Option<Job> {
-    let mut job = None;
-    let width = ui.io().display_size[0] + 15.;
-    ui.columns(4, "##modes", false);
-    for (label, id) in [
-        ("Quickplay", 490),
-        ("Draft pick", 400),
-        ("Solo/Duo", 420),
-        ("Flex", 440),
-    ] {
-        if ui.button(label) {
-            job = Some(Job::Game(Lobby::Create(id, view.prefs.roles)));
-        }
-    }
-    ui.next_column();
-    for (label, id) in [
-        ("ARAM", 450),
-        ("ARURF", 900),
-        ("ARAM Mayhem", 0),
-        ("Clash", 700),
-    ] {
-        if ui.button(label) {
-            job = Some(Job::Game(Lobby::Create(id, view.prefs.roles)));
-        }
-    }
-    ui.next_column();
-    {
-        for (label, mode) in [
-            ("Practice Tool", RoomMode::Practice),
-            ("Custom Blind", RoomMode::Blind),
-            ("Custom ARAM", RoomMode::Aram),
-        ] {
-            if ui.button(label) {
-                job = Some(Job::CreateRoom(mode));
-            }
-        }
-    }
-    ui.next_column();
-    let selected_mode = m.game.queues.iter().find(|q| q.0 == view.queue);
-    if let Some(_combo) = ui.begin_combo(
-        "##modes",
-        selected_mode.map_or_else(
-            || "All Gamemodes".to_owned(),
-            |(id, name)| format!("{name} {id}"),
-        ),
-    ) {
-        if m.game.queues.is_empty() && !view.modes_requested {
-            view.modes_requested = true;
-            job = Some(Job::Game(Lobby::Queues));
-        }
-        for (id, name) in &m.game.queues {
-            if ui
-                .selectable_config(format!("{name} {id}"))
-                .selected(*id == view.queue)
-                .build()
-            {
-                view.queue = *id;
-            }
-        }
-    }
-    ui.same_line();
-    {
-        let _disabled = ui.begin_disabled(selected_mode.is_none());
-        if ui.button("Create") {
-            job = Some(Job::Game(Lobby::Create(view.queue, view.prefs.roles)));
-        }
-    }
-    if let Some(bot_job) = view.bot_selection.draw(ui, &m.game.bots, loading) {
-        job = Some(bot_job);
-    }
-    ui.columns(1, "##modes_end", false);
-    let bot_error = view.bot_selection.foreground && !error.is_empty();
-    if bot_error && loading.is_none() {
-        let _color = ui.push_style_color(StyleColor::Text, palette::STATUS_ERROR);
-        ui.text_wrapped(error);
-    }
-    ui.separator();
-    ui.set_next_item_width((width / 7.).floor());
-    let first = ui.combo_simple_string("##firstRole", &mut view.prefs.roles[0], &POSITIONS);
-    ui.same_line();
-    ui.set_next_item_width((width / 7.).floor());
-    let second = ui.combo_simple_string("##secondRole", &mut view.prefs.roles[1], &POSITIONS);
-    if first || second {
-        view.local_status = view.prefs.save().err().unwrap_or_default();
-    }
-    ui.same_line();
-    if ui.button("Pick roles") {
-        job = Some(Job::Game(Lobby::Roles(view.prefs.roles)));
-    }
-    help(
-        ui,
-        "Apply these roles to the current lobby or pick a mode above.",
-    );
-    ui.same_line();
-    right_align(ui, 210.);
-    ui.checkbox("Report review", &mut view.ready.report_review);
-    help(
-        ui,
-        "Find conservative review candidates after a match. Reports are sent only after you select players and press the report button.",
-    );
-    if !m.reports.candidates.is_empty() {
-        ui.same_line();
-        if ui.small_button(format!("Reports {}", m.reports.candidates.len())) {
-            view.report_selection.clear();
-            view.report_game = m.reports.game_id;
-            ui.open_popup("Report review");
-        }
-    }
-    if std::mem::take(&mut view.preview_report) {
-        view.report_game = m.reports.game_id;
-        ui.open_popup("Report review");
-    }
-    ui.separator();
-    let phase = m.draft.phase.as_str();
-    ui.columns(3, "##roomCommands", false);
-    for (label, action, enabled) in [
-        ("Start queue", Lobby::Search(true), phase == "Lobby"),
-        ("Stop queue", Lobby::Search(false), phase == "Matchmaking"),
-        (
-            "Close room",
-            Lobby::Close,
-            matches!(phase, "Lobby" | "Matchmaking"),
-        ),
-    ] {
-        let _disabled = ui.begin_disabled(!enabled);
-        if ui.button(label) {
-            job = Some(Job::Game(action));
-        }
-    }
-    ui.next_column();
-    {
-        let _disabled = ui.begin_disabled(phase != "ChampSelect");
-        if ui.button("Dodge") {
-            job = Some(Job::Draft(Draft::Dodge(m.draft.game)));
-        }
-    }
-    help(ui, "Leave champion select using the client's dodge action.");
-    if loading == Some("Dodging...") {
-        ui.same_line();
-        ui.text_disabled("Dodging...");
-    }
-    {
-        let _disabled = ui.begin_disabled(phase != "ReadyCheck");
-        for (label, accept) in [("Accept match", true), ("Reject match", false)] {
-            if ui.button(label) {
-                job = Some(Job::Game(Lobby::Ready(accept)));
-            }
-        }
-    }
-    ui.next_column();
-    {
-        if ui.button("Multi-Search") {
-            job = Some(Job::MultiSearch(view.prefs.multi_search));
-        }
-        ui.same_line();
-        ui.set_next_item_width((width / 6.).floor());
-        if ui.combo_simple_string(
-            "##searchSite",
-            &mut view.prefs.multi_search,
-            &crate::champ_select::SEARCH_SITES,
-        ) {
-            view.local_status = view.prefs.save().err().unwrap_or_default();
-        }
-    }
-    {
-        if ui.button("Pass match end") {
-            job = Some(Job::Game(Lobby::Dismiss));
-        }
-        ui.same_line();
-        ui.checkbox("Auto lobby", &mut view.ready.auto_lobby);
-        help(
-            ui,
-            "After honor is complete, return to the lobby automatically. When Auto honor is off, finish honor in the client first.",
-        );
-    }
-    {
-        if ui.button("Scout team") {
-            job = Some(Job::Scout);
-        }
-    }
-    help(
-        ui,
-        "Read the most played champions of teammates visible in champion select.",
-    );
-    ui.columns(1, "##roomCommandsEnd", false);
-    ui.separator();
-    ui.checkbox("Auto accept", &mut view.ready.enabled);
-    ui.same_line();
-    inline_slider(
-        ui,
-        "Delay##accept",
-        &mut view.ready.delay_ms,
-        0..=10000,
-        155.,
-        "%d ms",
-    );
-    help(ui, "Delay before accepting a ready check.");
-    ui.same_line();
-    right_align(
-        ui,
-        ui.calc_text_size("Blue/Red Side notification")[0]
-            + ui.frame_height()
-            + ui.clone_style().item_inner_spacing[0],
-    );
-    ui.checkbox(
-        "Blue/Red Side notification",
-        &mut view.ready.draft.side_notification,
-    );
-    automation_status(ui, &m.draft, &view.automation);
-    ui.separator();
-    if let Some(draft_job) = draft_controls(ui, &m.draft, view) {
-        job = Some(draft_job);
-    }
-    if let Some(counter_job) = counter_controls(ui, m, view)
-        && job.is_none()
-    {
-        job = Some(counter_job);
-    }
-    ui.separator();
-    let social_width = ui.content_region_avail()[0];
-    ui.columns(3, "socialColumns", false);
-    ui.set_column_width(0, social_width * 0.40);
-    ui.set_column_width(1, social_width * 0.24);
-    if let Some(swap_job) =
-        swap_controls(ui, &m.draft, &mut view.ready.draft, &mut view.bench_status)
-    {
-        job = Some(swap_job);
-    }
-    ui.next_column();
-    honor_controls(ui, &m.game, view);
-    ui.next_column();
-    if let Some(lobby_job) = lobby_invites(ui, &m.game) {
-        job = Some(lobby_job);
-    }
-    ui.columns(1, "##lobbyHonorEnd", false);
-    ui.separator();
-    let chat = &mut view.ready.draft;
-    ui.text("Instant message:");
-    ui.same_line();
-    ui.set_next_item_width((width / 6.).floor());
-    ui.input_text("##instantMessage", &mut chat.message).build();
-    ui.same_line();
-    inline_slider(
-        ui,
-        "Delay##message",
-        &mut chat.message_delay,
-        0..=10000,
-        125.,
-        "%d ms",
-    );
-    ui.same_line();
-    ui.set_next_item_width(48.);
-    ui.input_scalar("Repeats", &mut chat.message_count).build();
-    chat.message_count = chat.message_count.clamp(1, 10);
-    ui.same_line();
-    {
-        let _disabled = ui.begin_disabled(chat.message_count <= 1);
-        inline_slider(
-            ui,
-            "Between##message",
-            &mut chat.message_interval,
-            0..=4000,
-            125.,
-            "%d ms",
-        );
-    }
-    if let Some(build_job) = view.builds(ui, m) {
-        job = Some(build_job);
-    }
-    if let Some(report_job) = report_review(ui, m, view, loading.is_some()) {
-        job = Some(report_job);
-    }
-    if let Some(loading) = loading {
-        ui.text_disabled(loading);
-    }
-    let mut output = [
-        if bot_error { "" } else { error },
-        if bot_error {
-            ""
-        } else {
-            m.game.notice.as_str()
-        },
-        view.honor_status.as_str(),
-        view.postgame_status.as_str(),
-    ]
-    .into_iter()
-    .filter(|message| !message.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n");
-    if !output.is_empty() {
-        ui.input_text_multiline("##gameResult", &mut output, [600., 300.])
-            .read_only(true)
-            .build();
-    }
-    job
-}
-
 fn automation_status(ui: &Ui, panel: &DraftPanel, monitor: &crate::automation::Monitor) {
     use crate::automation::Outcome;
     if monitor.stopped {
@@ -628,33 +436,29 @@ fn draft_controls(ui: &Ui, panel: &DraftPanel, view: &mut View) -> Option<Job> {
     let turn = if panel.turn.is_empty() {
         String::new()
     } else {
-        format!(" | your turn to {}", panel.turn)
+        format!(" · Your turn to {}", panel.turn)
     };
+    ui.align_text_to_frame_padding();
     if let Some(deadline) = panel.deadline {
         let left = deadline
             .saturating_duration_since(std::time::Instant::now())
             .as_secs_f32();
-        ui.text_disabled(format!("timer: {} {left:.1}s{turn}", panel.timer_phase));
+        ui.text_colored(
+            palette::PENDING,
+            format!("{} {left:.1}s{turn}", panel.timer_phase),
+        );
     } else if panel.active {
-        ui.text_disabled(format!(
-            "timer: {} (no countdown from client){turn}",
-            panel.timer_phase
-        ));
+        ui.text_disabled(format!("{} Countdown unavailable{turn}", panel.timer_phase));
     } else if panel.phase == "ChampSelect" {
-        ui.text_disabled("timer: waiting for champ select details");
+        ui.text_disabled("Waiting for champion select details...");
     } else {
-        ui.text_disabled(format!(
-            "timer: no champ select (client phase: {})",
-            if panel.phase.is_empty() {
-                "unknown"
-            } else {
-                &panel.phase
-            }
-        ));
+        ui.text_disabled("Set your choices for the next draft.");
     }
-    let width = ui.io().display_size[0] + 15.;
+    ui.same_line();
+    right_align(ui, 216.);
+    ui.checkbox("Blue/red side notification", &mut config.side_notification);
     for (index, (kind, auto, button, late)) in [
-        ("pick", "Instalock", "Lock now", "Lock late"),
+        ("pick", "Auto pick", "Lock now", "Lock late"),
         ("ban", "Auto ban", "Ban now", "Ban late"),
     ]
     .into_iter()
@@ -664,8 +468,8 @@ fn draft_controls(ui: &Ui, panel: &DraftPanel, view: &mut View) -> Option<Job> {
         if ui.checkbox(auto, &mut config.immediate[index]) && config.immediate[index] {
             config.late[index] = false;
         }
-        ui.same_line();
-        ui.set_next_item_width((width / 6.).floor());
+        ui.same_line_with_pos(111.);
+        ui.set_next_item_width(177.);
         let options = if index == 0 {
             panel.owned.as_deref().unwrap_or(&[])
         } else {
@@ -691,7 +495,7 @@ fn draft_controls(ui: &Ui, panel: &DraftPanel, view: &mut View) -> Option<Job> {
             ui,
             "Confirm the hovered champion, or use the champion selected in this row.",
         );
-        ui.same_line();
+        ui.same_line_with_pos(398.);
         if ui.checkbox(late, &mut config.late[index]) && config.late[index] {
             config.immediate[index] = false;
         }
@@ -734,7 +538,7 @@ fn counter_label(id: u64, name: &str, names: &[(u64, String)]) -> String {
     }
 }
 
-fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
+fn counter_controls(ui: &Ui, model: &Model, view: &mut View, compact: bool) -> Option<Job> {
     use crate::counter::Role;
     use crate::patch::State;
     let panel = &model.draft;
@@ -761,9 +565,17 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
         || "Select opponent".to_owned(),
         |(id, name)| counter_label(*id, name, &panel.enemies),
     );
-    ui.same_line();
-    right_align(ui, 370.);
-    let button = compact_label(ui, &format!("Counter {name}"), 112.);
+    let label = if compact {
+        ui.same_line();
+        right_align(ui, 370.);
+        format!("Counter {name}")
+    } else {
+        ui.align_text_to_frame_padding();
+        ui.text("Counter");
+        ui.same_line_with_pos(111.);
+        name.clone()
+    };
+    let button = compact_label(ui, &label, if compact { 112. } else { 160. });
     if ui.button(format!("{button}###counterOpen")) {
         ui.open_popup("Counter matchup");
     }
@@ -853,15 +665,21 @@ fn counter_controls(ui: &Ui, model: &Model, view: &mut View) -> Option<Job> {
     if let Some(problem) = view.counter_identity_error {
         ui.text_colored(palette::STATUS_ERROR, problem);
     } else if !view.counter_error.is_empty() || !view.counter_availability_error.is_empty() {
-        ui.text_disabled("Counter unavailable (?)");
+        ui.text_colored(palette::STATUS_ERROR, "Counter unavailable (?)");
         if ui.is_item_hovered() {
             ui.tooltip_text(format!(
                 "{}\n{}",
                 view.counter_error, view.counter_availability_error
             ));
         }
+        if !compact && view.can_retry_counter() {
+            ui.same_line();
+            if ui.small_button("Retry Counter") {
+                view.retry_counter();
+            }
+        }
     } else if view.counter_pending.is_some() {
-        ui.text_disabled("Loading counters...");
+        ui.text_colored(palette::PENDING, "Loading counters...");
     } else if let Some(result) = &view.counter_result {
         if !view.availability_ready(panel) {
             ui.text_disabled("Checking available champions...");
@@ -997,11 +815,33 @@ fn report_review(ui: &Ui, model: &Model, view: &mut View, loading: bool) -> Opti
                 }
             }
             ui.same_line();
-            if ui.button("Close") {
+            let close = ui.button("Close");
+            ui.set_item_default_focus();
+            if close || ui.is_key_pressed_no_repeat(imgui::Key::Escape) {
+                view.report_selection.clear();
                 ui.close_current_popup();
+                action = None;
             }
         });
     action
+}
+
+fn champion_preview(
+    chosen: u64,
+    committed: bool,
+    random: bool,
+    options: &[(u64, String)],
+) -> String {
+    match chosen {
+        0 if !committed => "Select champion".into(),
+        0 => "None".into(),
+        crate::champ_select::RANDOM_PICK if random => "Random".into(),
+        id => options
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, name)| counter_label(id, name, options))
+            .unwrap_or_else(|| format!("Champion #{id}")),
+    }
 }
 
 fn champion_combo(
@@ -1015,14 +855,7 @@ fn champion_combo(
     let choices = std::iter::once((0, "None"))
         .chain(random.then_some((RANDOM_PICK, "Random")))
         .chain(options.iter().map(|(id, name)| (*id, name.as_str())));
-    let preview = if picker.committed {
-        choices
-            .clone()
-            .find(|(id, _)| *id == chosen)
-            .map_or("Select champion", |(_, label)| label)
-    } else {
-        "Select champion"
-    };
+    let preview = champion_preview(chosen, picker.committed, random, options);
     // The popup is wider than the row's combo so long champion names and the search fit.
     unsafe {
         imgui::sys::igSetNextWindowSizeConstraints(
@@ -1035,7 +868,7 @@ fn champion_combo(
     let _combo = ui.begin_combo("##champion", preview)?;
     if ui.is_window_appearing() {
         picker.search.clear();
-        picker.pending = picker.committed.then_some(chosen);
+        picker.pending = (picker.committed || chosen != 0).then_some(chosen);
         ui.set_keyboard_focus_here();
     }
     ui.set_next_item_width(-1.);
@@ -1140,7 +973,11 @@ fn swap_controls(
     }
     ui.spacing();
     if panel.teammates.is_empty() {
-        ui.text_disabled("Teammates: not in champ select");
+        ui.text_disabled(if panel.phase == "ChampSelect" {
+            "No teammates listed yet."
+        } else {
+            "Teammates appear during champion select."
+        });
     } else {
         ui.text("Teammates:");
         help(
@@ -1340,12 +1177,20 @@ fn lobby_invites(ui: &Ui, panel: &crate::game::Panel) -> Option<Job> {
     use imgui::{TableColumnFlags as Column, TableColumnSetup};
     let mut action = None;
     ui.spacing();
-    ui.text("Lobby invites:");
+    let eligible = panel
+        .friends
+        .iter()
+        .filter(|friend| !friend.in_lobby)
+        .count();
+    let can_invite = {
+        let _disabled = ui.begin_disabled(eligible == 0);
+        ui.button(format!("Invite all ({eligible})"))
+    };
     help(
         ui,
-        "Invite all sends one request to online League friends outside the lobby. Away and busy friends can still join. Hover a row to see their activity and status message.",
+        "Send one request to invite all online League friends outside the lobby, including away and busy friends.",
     );
-    if ui.small_button("Invite all") {
+    if can_invite {
         action = Some(Lobby::Invite(
             panel
                 .friends
@@ -1360,7 +1205,7 @@ fn lobby_invites(ui: &Ui, panel: &crate::game::Panel) -> Option<Job> {
         action = Some(Lobby::RefreshInvites);
     }
     if panel.friends.is_empty() {
-        ui.text_disabled("No friends online.");
+        ui.text_disabled("No online friends listed. Refresh to check.");
     } else {
         let height =
             ((panel.friends.len() + 1) as f32 * ui.text_line_height_with_spacing()).min(80.);
@@ -1404,7 +1249,7 @@ fn lobby_invites(ui: &Ui, panel: &crate::game::Panel) -> Option<Job> {
                 }
                 ui.table_next_column();
                 if friend.in_lobby {
-                    ui.text_disabled("In lobby");
+                    ui.text_disabled("Joined");
                 } else if ui.small_button("Invite") {
                     action = Some(Lobby::Invite(vec![friend.puuid.clone()]));
                 }
@@ -1484,9 +1329,16 @@ fn champion_distance(left: &str, right: &str) -> usize {
 
 #[derive(Default)]
 pub struct View {
+    #[cfg(test)]
+    page_scroll: (f32, f32),
+    // Only the normal application may launch an external process from the UI.
+    pub live: bool,
     pub preview_report: bool,
+    pub preview_build_review: bool,
     pub ready: crate::ready::Config,
     pub game_visible: bool,
+    game_panel: Option<play::Panel>,
+    dodge_pending: Option<(u64, String, Option<u64>)>,
     pub misc_visible: bool,
     pub process_menu_open: bool,
     pub clients: Vec<(u32, String)>,
@@ -1494,6 +1346,7 @@ pub struct View {
     pub postgame_status: String,
     pub session: u64,
     pub patch: crate::patch::State,
+    pub history: stats::presentation::State,
     pub display_patch: String,
     pub counter_request: Option<crate::counter::Request>,
     pub counter_pending: Option<crate::counter::Request>,
@@ -1515,9 +1368,9 @@ pub struct View {
     pub bot_selection: BotSelection,
     modes_requested: bool,
     champion_pick_ui: [ChampionPicker; 2],
-    set_selection: std::collections::HashSet<String>,
-    rune_selection: std::collections::HashSet<u64>,
-    delete_pending: Option<crate::builds::Action>,
+    set_selection: std::collections::HashMap<String, String>,
+    rune_selection: std::collections::HashMap<u64, String>,
+    delete_pending: Option<PendingDeletion>,
     build_filter: String,
     builds_requested: bool,
     pub prefs: crate::preferences::Preferences,
@@ -1526,8 +1379,12 @@ pub struct View {
     pub local_status: String,
     pub saves: SaveState,
     pub client_request: Option<u32>,
-    cleanup_pending: Option<bool>,
+    cleanup_pending: Option<crate::windows_ops::Maintenance>,
+    import_pending: Option<(u64, String)>,
+    check_import: bool,
     install_initialized: bool,
+    install_edit: String,
+    install_status: String,
     status: String,
     profile_status: String,
     display_rank: [usize; 3],
@@ -1540,8 +1397,7 @@ pub struct View {
     new_name: String,
     champion_id_search: String,
     new_tag: String,
-    misc_pending: Option<(crate::misc::Action, String)>,
-    availability: usize,
+    misc_pending: Option<tools::Confirmation>,
     icon: i32,
     mastery_score: i32,
     challenge_points: String,
@@ -1551,18 +1407,70 @@ pub struct View {
     pub filter: String,
     pub cleared: bool,
     lookup_type: usize,
+    lookup_dirty: bool,
+    social_pending: Option<account::SocialConfirmation>,
     opened: bool,
     detail_scrollbar: bool,
 }
 impl View {
+    // A full worker queue is an immediate refusal, not a request in flight.
+    // Background Counter polling retains its existing scheduling policy.
+    pub fn submit(
+        &mut self,
+        requests: &stats::worker::Requests,
+        model: &Model,
+        job: Job,
+        loading: &mut Option<&'static str>,
+        error: &mut String,
+    ) -> bool {
+        let background = matches!(&job, Job::CounterPickable(..));
+        let lookup = matches!(&job, Job::Inspect(_) | Job::InspectById(..));
+        let bot_job = matches!(&job, Job::AddBot(_) | Job::LoadBots | Job::CreateRoom(_));
+        let import = matches!(&job, Job::Control(Action::ImportSettings(..)));
+        let label = job.label();
+        match requests.submit(model, &mut self.history, job) {
+            Err("Request not queued") if background => return false,
+            Err(message) if background => self.stop_availability(message),
+            Err(message) => {
+                self.bot_selection.foreground = bot_job;
+                *error = if bot_job {
+                    "Bot request not queued. Check the connection and retry.".into()
+                } else {
+                    message.into()
+                };
+            }
+            Ok(()) if background => {
+                self.counter_pickable_needed = false;
+                self.counter_pickable_pending = true;
+            }
+            Ok(()) => {
+                error.clear();
+                self.check_import |= import;
+                if lookup {
+                    self.lookup_dirty = false;
+                }
+                self.bot_selection.foreground = bot_job;
+                *loading = Some(label);
+            }
+        }
+        true
+    }
+
     pub fn reset_session(&mut self) {
         self.ready.clear_session();
         *self = Self {
+            live: self.live,
             session: self.session,
             prefs: std::mem::take(&mut self.prefs),
+            install_initialized: self.install_initialized,
+            install_edit: std::mem::take(&mut self.install_edit),
+            install_status: std::mem::take(&mut self.install_status),
             capture: std::mem::take(&mut self.capture),
             saves: std::mem::take(&mut self.saves),
             local_status: std::mem::take(&mut self.local_status),
+            // A session change can replace a reply before the user sees it.
+            // Retain the reminder alone, never the player or the response.
+            check_import: self.check_import,
             clients: std::mem::take(&mut self.clients),
             ready: std::mem::take(&mut self.ready),
             ..Self::default()
@@ -1582,7 +1490,11 @@ impl View {
         previous: &crate::champ_select::Panel,
         next: &crate::champ_select::Panel,
     ) {
+        if play::Panel::for_phase(&previous.phase) != play::Panel::for_phase(&next.phase) {
+            self.game_panel = None;
+        }
         if previous.game != next.game || next.phase != "ChampSelect" {
+            self.dodge_pending = None;
             self.bench_status.clear();
             self.clear_counter();
         } else if !next.active
@@ -1707,6 +1619,14 @@ impl View {
             && self.counter_role.is_none_or(|role| role == request.role)
     }
 
+    pub fn stop_availability(&mut self, message: &str) {
+        if self.counter_pickable_needed || self.counter_pickable_pending {
+            self.counter_pickable_needed = false;
+            self.counter_pickable_pending = false;
+            self.counter_availability_error = message.into();
+        }
+    }
+
     pub fn finish_availability(
         &mut self,
         model: &Model,
@@ -1784,7 +1704,23 @@ impl View {
         self.counter_identity_error = None;
         self.counter_attempted = None;
     }
-    fn builds(&mut self, ui: &Ui, model: &Model) -> Option<Job> {
+    fn retain_build_selection(&mut self, lists: &crate::builds::Lists) {
+        // A refreshed ID alone cannot identify the entry the user selected.
+        self.set_selection.retain(|id, name| {
+            lists
+                .sets
+                .iter()
+                .any(|(key, title)| key == id && title == name)
+        });
+        self.rune_selection.retain(|id, name| {
+            lists
+                .runes
+                .iter()
+                .any(|(key, title)| key == id && title == name)
+        });
+    }
+
+    fn builds(&mut self, ui: &Ui, model: &Model, allow_refresh: bool) -> Option<Job> {
         use crate::builds::Action;
         unsafe {
             imgui::sys::igSetNextItemOpen(self.prefs.builds_open, imgui::Condition::Always as i32);
@@ -1792,13 +1728,13 @@ impl View {
         let open = ui.collapsing_header("Manage builds & runes", imgui::TreeNodeFlags::empty());
         if open != self.prefs.builds_open {
             self.prefs.builds_open = open;
-            self.local_status = self.prefs.save().err().unwrap_or_default();
+            self.saves.record(self.prefs.save());
         }
         if !open {
             return None;
         }
         let lists = &model.builds;
-        let mut action = if lists.account == 0 && !self.builds_requested {
+        let mut action = if allow_refresh && lists.account == 0 && !self.builds_requested {
             self.builds_requested = true;
             Some(Action::Refresh)
         } else {
@@ -1811,25 +1747,30 @@ impl View {
         }
         ui.same_line();
         ui.text_disabled(format!(
-            "{} item sets | {} rune pages",
-            lists.sets.len(),
-            lists.runes.len() + lists.builtin_runes.len()
+            "{} | {}",
+            counted(lists.sets.len(), "item set", "item sets"),
+            counted(
+                lists.runes.len() + lists.builtin_runes.len(),
+                "rune page",
+                "rune pages"
+            )
         ));
-        self.set_selection
-            .retain(|id| lists.sets.iter().any(|(key, _)| key == id));
-        self.rune_selection
-            .retain(|id| lists.runes.iter().any(|(key, _)| key == id));
+        self.retain_build_selection(lists);
+        let preview = !self.live && std::mem::take(&mut self.preview_build_review);
+        if preview {
+            self.build_filter = "Practice".into();
+        }
         let buttons = [
             (
-                "Delete ALL sets",
+                "Delete all sets...",
                 Action::DeleteSets(lists.sets.iter().map(|(id, _)| id.clone()).collect()),
             ),
             (
-                "Delete ALL runes",
+                "Delete all runes...",
                 Action::DeleteRunes(lists.runes.iter().map(|(id, _)| *id).collect()),
             ),
             (
-                "Delete imported only",
+                "Delete imported...",
                 Action::DeleteImported(
                     lists
                         .sets
@@ -1846,51 +1787,111 @@ impl View {
                 ),
             ),
             (
-                "Delete selected sets",
-                Action::DeleteSets(self.set_selection.clone()),
+                "Delete selected sets...",
+                Action::DeleteSets(self.set_selection.keys().cloned().collect()),
             ),
             (
-                "Delete selected runes",
-                Action::DeleteRunes(self.rune_selection.clone()),
+                "Delete selected runes...",
+                Action::DeleteRunes(self.rune_selection.keys().copied().collect()),
             ),
         ];
         for (i, (label, choice)) in buttons.into_iter().enumerate() {
             if i == 2 {
-                ui.set_next_item_width(230.);
+                ui.set_next_item_width(180.);
                 ui.input_text("##buildSearch", &mut self.build_filter)
                     .hint("Search sets and runes...")
                     .build();
             }
             ui.same_line();
-            let empty = match &choice {
-                Action::DeleteSets(sets) => sets.is_empty(),
-                Action::DeleteRunes(runes) => runes.is_empty(),
-                Action::DeleteImported(sets, runes) => sets.is_empty() && runes.is_empty(),
-                _ => false,
-            };
-            let _disabled = ui.begin_disabled(empty);
-            if ui.button(label) {
-                if i < 2 {
-                    self.delete_pending = Some(choice);
-                    ui.open_popup("Delete builds or runes");
-                } else {
-                    action = Some(choice);
-                }
+            let _disabled =
+                ui.begin_disabled(lists.account == 0 || choice.deletion_counts() == (0, 0));
+            if ui.button(label) || (preview && matches!(choice, Action::DeleteImported(..))) {
+                self.delete_pending = Some(PendingDeletion {
+                    account: lists.account,
+                    review: deletion_summary(&choice, lists, &self.build_filter),
+                    action: choice,
+                });
+                ui.open_popup("Delete builds or runes");
             }
         }
         ui.modal_popup("Delete builds or runes", || {
-            ui.text("Delete the selected entries from the current account?");
-            if ui.button("Delete entries") {
-                action = self.delete_pending.take();
-                ui.close_current_popup();
-            }
-            ui.same_line();
-            if ui.button("Cancel") {
+            let valid = self.delete_pending.as_ref().and_then(|pending| {
+                let review = pending.review.as_ref()?;
+                (pending.account == lists.account
+                    && lists.account != 0
+                    && deletion_summary(&pending.action, lists, &self.build_filter).as_ref()
+                        == Some(review))
+                .then_some((&pending.action, review))
+            });
+            let Some((
+                pending,
+                DeletionPreview {
+                    target,
+                    hidden,
+                    entries,
+                },
+            )) = valid
+            else {
                 self.delete_pending = None;
+                ui.text_colored(
+                    palette::PENDING,
+                    "Changed or ambiguous entries. Refresh the lists before deleting.",
+                );
+                if cancel(ui) {
+                    ui.close_current_popup();
+                }
+                return;
+            };
+            ui.text_disabled("Connected account");
+            ui.same_line();
+            ui.text(&model.player.name);
+            ui.text(format!("Delete {target} from this account?"));
+            if matches!(pending, Action::DeleteImported(..)) {
+                ui.text("Matches set IDs starting with 'F1tExt-' and page names");
+                ui.text("starting with 'F1tExt ' or 'F1t Rust ' (including the space).");
+                ui.text_colored(
+                    palette::PENDING,
+                    "Manually named pages can match. Check each entry.",
+                );
+            }
+            if *hidden != 0 {
+                ui.text_colored(
+                    palette::PENDING,
+                    format!(
+                        "Includes {} hidden by your search.",
+                        counted(*hidden, "entry", "entries")
+                    ),
+                );
+            }
+            let height = (entries.len().min(5) as f32 + 1.) * ui.text_line_height_with_spacing();
+            ui.child_window("Deletion targets")
+                .size([460., height])
+                .border(true)
+                .build(|| {
+                    for entry in entries {
+                        ui.text_wrapped(entry.label());
+                    }
+                });
+            ui.text_colored(
+                palette::PENDING,
+                "This cannot be undone. Built-in pages are kept.",
+            );
+            let delete = ui.button("Delete entries");
+            ui.same_line();
+            if cancel(ui) {
+                self.delete_pending = None;
+                ui.close_current_popup();
+            } else if delete {
+                action = self.delete_pending.take().map(|pending| pending.action);
+                self.set_selection.clear();
+                self.rune_selection.clear();
                 ui.close_current_popup();
             }
         });
         let filter = self.build_filter.trim().to_lowercase();
+        if !filter.is_empty() {
+            ui.text_disabled("Search filters the list only. Hidden entries can still be selected.");
+        }
         let visible = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
         let list_height =
             if lists.sets.is_empty() && lists.runes.is_empty() && lists.builtin_runes.is_empty() {
@@ -1907,13 +1908,8 @@ impl View {
             ui.table_next_column();
             ui.text(format!("Item sets ({} selected)", self.set_selection.len()));
             if ui.small_button("Select visible##sets") {
-                self.set_selection.extend(
-                    lists
-                        .sets
-                        .iter()
-                        .filter(|(_, name)| visible(name))
-                        .map(|(id, _)| id.clone()),
-                );
+                self.set_selection
+                    .extend(lists.sets.iter().filter(|(_, name)| visible(name)).cloned());
             }
             ui.same_line();
             if ui.small_button("Clear selection##sets") {
@@ -1932,10 +1928,10 @@ impl View {
                         } else {
                             name.clone()
                         };
-                        let mut selected = self.set_selection.contains(id);
+                        let mut selected = self.set_selection.contains_key(id);
                         if ui.checkbox(format!("{label}##{id}"), &mut selected) {
                             if selected {
-                                self.set_selection.insert(id.clone());
+                                self.set_selection.insert(id.clone(), name.clone());
                             } else {
                                 self.set_selection.remove(id);
                             }
@@ -1956,7 +1952,7 @@ impl View {
                         .runes
                         .iter()
                         .filter(|(_, name)| visible(name))
-                        .map(|(id, _)| *id),
+                        .cloned(),
                 );
             }
             ui.same_line();
@@ -1976,10 +1972,10 @@ impl View {
                         } else {
                             name.clone()
                         };
-                        let mut selected = self.rune_selection.contains(id);
+                        let mut selected = self.rune_selection.contains_key(id);
                         if ui.checkbox(format!("{label}##{id}"), &mut selected) {
                             if selected {
-                                self.rune_selection.insert(*id);
+                                self.rune_selection.insert(*id, name.clone());
                             } else {
                                 self.rune_selection.remove(id);
                             }
@@ -2013,683 +2009,23 @@ impl View {
         }
     }
 
-    fn profile(&mut self, ui: &Ui, model: &Model, loading: bool) -> Option<Job> {
-        let mut action = None;
-        ui.text("Status:");
-        ui.input_text_multiline(
-            "##inputStatus",
-            &mut self.profile_status,
-            [
-                -1.,
-                (ui.text_line_height() + ui.clone_style().frame_padding[1]) * 6.,
-            ],
-        )
-        .allow_tab_input(true)
-        .build();
-        if ui.button("Submit status") {
-            action = Some(Action::Status(self.profile_status.clone()));
-        }
-        for (i, (label, value)) in [
-            ("Online", "online"),
-            ("Mobile", "mobile"),
-            ("Away", "away"),
-            ("Offline", "offline"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            ui.same_line();
-            if ui.radio_button(label, &mut self.availability, i) {
-                action = Some(Action::Availability(value));
-            }
-        }
-        for (label, resume) in [("Disconnect from chat", false), ("Reconnect to chat", true)] {
-            ui.same_line();
-            if ui.button(label) {
-                action = Some(Action::ChatConnection(resume));
-            }
-        }
-        ui.separator();
-        use crate::controls::{Badges, DIVISIONS, QUEUES, RANKS};
-        let queue_labels = QUEUES.map(|queue| queue.0);
-        for (index, (label, options, width)) in [
-            ("Rank", &RANKS[..], 170.),
-            ("Division", &DIVISIONS[..], 90.),
-            ("Queue", &queue_labels[..], 160.),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if index != 0 {
-                ui.same_line();
-            }
-            ui.set_next_item_width(width);
-            ui.combo_simple_string(label, &mut self.display_rank[index], options);
-        }
-        ui.columns(2, "##rankActions", false);
-        if ui.button("Submit##rank") {
-            action = Some(Action::RankDisplay(Some(self.display_rank)));
-        }
-        ui.same_line();
-        if ui.button("Empty##rank") {
-            action = Some(Action::RankDisplay(None));
-        }
-        help(ui, "Shown in the friends list.");
-        ui.next_column();
-        if ui.button("Invisible banner") {
-            action = Some(Action::Banner);
-        }
-        help(ui, "Available when the previous season was unranked.");
-        ui.columns(1, "##rankActionsEnd", false);
-        ui.separator();
-        ui.text("Challenge badges:");
-        ui.same_line();
-        if ui.button("Empty##badges") {
-            action = Some(Action::Badges(Badges::Clear));
-        }
-        ui.same_line();
-        if ui.button("Copy 1st to all 3") {
-            action = Some(Action::Badges(Badges::CopyFirst));
-        }
-        ui.same_line();
-        ui.text("Glitched:");
-        for id in 0..=5 {
-            ui.same_line();
-            if ui.button(format!("{id}##badge")) {
-                action = Some(Action::Badges(Badges::Repeat(id)));
-            }
-        }
-        ui.separator();
-        ui.text("Challenge Points Text:");
-        ui.same_line();
-        ui.set_next_item_width(((ui.io().display_size[0] + 15.) / 3.).floor());
-        ui.input_text("##challengePoints", &mut self.challenge_points)
-            .build();
-        ui.same_line();
-        if ui.button("Submit##challengePoints") {
-            action = Some(Action::ChallengePoints(self.challenge_points.clone()));
-        }
-        ui.same_line();
-        if ui.button("Set Challenges Rank") {
-            action = Some(Action::ChallengeRank(self.display_rank[0]));
-        }
-        help(ui, "Uses the rank selected above.");
-        ui.separator();
-        ui.text("Mastery:");
-        ui.input_int("##masteryScore", &mut self.mastery_score)
-            .step(1)
-            .step_fast(100)
-            .build();
-        ui.same_line();
-        if ui.button("Submit##masteryScore") {
-            action = Some(Action::MasteryScore(self.mastery_score));
-        }
-        help(
-            ui,
-            "Shown when hovering over the profile in the friends list.",
-        );
-        ui.separator();
-        ui.text("Icon:");
-        ui.input_int("##icon", &mut self.icon)
-            .step(1)
-            .step_fast(100)
-            .build();
-        ui.same_line();
-        if ui.button("Set profile icon") {
-            action = Some(Action::ProfileIcon(self.icon));
-        }
-        ui.same_line();
-        if ui.button("Set chat icon") {
-            action = Some(Action::ChatIcon(self.icon));
-        }
-        ui.set_next_item_width(-1.);
-        ui.input_text("##backgroundSearch", &mut self.skin_search)
-            .hint("Search champion or skin...")
-            .build();
-        if self.skin_search.trim().is_empty() {
-            return action.map(Job::Control);
-        }
-        if model.controls.skins.is_empty() {
-            if self.skins_requested != Some(model.generation) || loading {
-                ui.text_disabled("Skin data is still being fetched");
-            }
-            let retry = self.skins_requested == Some(model.generation)
-                && !loading
-                && ui.button("Retry loading skins");
-            if action.is_none()
-                && model.connected
-                && !loading
-                && (self.skins_requested != Some(model.generation) || retry)
-            {
-                self.skins_requested = Some(model.generation);
-                action = Some(Action::LoadSkins);
-            }
-        } else {
-            let filter = self.skin_search.trim().to_lowercase();
-            for group in model.controls.skins.iter() {
-                let name = &group.champion;
-                let name_matches = filter.is_empty() || name.to_lowercase().contains(&filter);
-                if !name_matches
-                    && !group
-                        .skins
-                        .iter()
-                        .any(|(_, skin)| skin.to_lowercase().contains(&filter))
-                {
-                    continue;
-                }
-                let _champion = ui.push_id_usize(group.skins[0].0 as usize);
-                let node = ui.tree_node_config(name);
-                let node = if filter.is_empty() {
-                    node
-                } else {
-                    node.opened(true, imgui::Condition::Always)
-                };
-                if let Some(_tree) = node.push() {
-                    for (id, skin) in group
-                        .skins
-                        .iter()
-                        .filter(|(_, skin)| name_matches || skin.to_lowercase().contains(&filter))
-                    {
-                        let _skin = ui.push_id_usize(*id as usize);
-                        if ui.button(skin) {
-                            action = Some(Action::Background(*id));
-                        }
-                    }
-                }
-            }
-        }
-        action.map(Job::Control)
-    }
-
-    fn misc(&mut self, ui: &Ui, model: &Model, loading: bool) -> Option<Job> {
-        use crate::misc::{Action as Misc, LOOT};
-        let mut action = None;
-        let width = ui.io().display_size[0] + 15.;
-        let active_client = crate::lcu::selected_process();
-        let process_label = |(pid, name): &(u32, String)| format!("{pid} : {name}");
-        ui.text("Selected process: ");
-        ui.same_line();
-        ui.set_next_item_width((width / 3.).floor());
-        let label = self
-            .clients
-            .iter()
-            .find(|(pid, _)| *pid == active_client)
-            .or_else(|| self.clients.first())
-            .map(process_label)
-            .unwrap_or_default();
-        if let Some(_combo) = ui.begin_combo("##selectedProcess", label) {
-            self.process_menu_open = true;
-            for (i, client @ (pid, _)) in self.clients.iter().enumerate() {
-                let selected = *pid == active_client || (i == 0 && active_client == 0);
-                if ui
-                    .selectable_config(process_label(client))
-                    .selected(selected)
-                    .build()
-                {
-                    self.client_request = Some(*pid);
-                }
-                if selected {
-                    ui.set_item_default_focus();
-                }
-            }
-        }
-        ui.separator();
-        ui.columns(3, "##clientControls", false);
-        if ui.button("Launch another client") {
-            self.local_status = self
-                .prefs
-                .launch_another()
-                .err()
-                .unwrap_or_else(|| "Client launch requested".into());
-        }
-        ui.next_column();
-        if ui.button("Show client") {
-            action = Some(Action::ShowClient);
-        }
-        ui.next_column();
-        if ui.button("Launch legacy client") {
-            ui.open_popup("Confirm legacy client");
-        }
-        ui.next_column();
-        for (label, command) in [
-            ("Close client", Action::CloseClient),
-            ("Hide client", Action::HideClient),
-            ("Restart UX", Action::RestartUx),
-            ("Reconnect to game", Action::Reconnect),
-            ("Claim event rewards", Action::Misc(Misc::ClaimEvents)),
-        ] {
-            if ui.button(label) {
-                action = Some(command);
-            }
-            if label == "Reconnect to game" {
-                help(
-                    ui,
-                    "Rejoins a game in progress without restarting the client.",
-                );
-            }
-            if label == "Claim event rewards" {
-                help(
-                    ui,
-                    "Claims pending event pass rewards and reports how many missions are still open.",
-                );
-            }
-            ui.next_column();
-        }
-        if ui.button("Performance") {
-            action = Some(Action::ClientPerformance(false));
-        }
-        if ui.is_item_hovered() {
-            ui.tooltip_text("Enable low spec mode; disable motion effects and ability previews. Changed settings are backed up. Game graphics and close-during-game preference are preserved.");
-        }
-        ui.same_line();
-        if ui.button("Restore##clientPerformance") {
-            action = Some(Action::ClientPerformance(true));
-        }
-        if ui.is_item_hovered() {
-            ui.tooltip_text(
-                "Restore only the client settings changed by Performance, for the current account.",
-            );
-        }
-        ui.columns(1, "##clientControlsEnd", false);
-        ui.modal_popup("Confirm legacy client", || {
-            ui.text(
-                "Close the current League client and launch using a separate legacy configuration?",
-            );
-            if ui.button("Launch") {
-                action = Some(Action::LaunchLegacy);
-                ui.close_current_popup();
-            }
-            ui.same_line();
-            if ui.button("Cancel") {
-                ui.close_current_popup();
-            }
-        });
-        ui.separator();
-        ui.columns(2, "##friendRequests", false);
-        for (i, (label, accept)) in [
-            ("Accept all friend requests", true),
-            ("Delete all friend requests", false),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if i != 0 {
-                ui.next_column();
-            }
-            if ui.button(label) {
-                self.misc_pending = Some((Misc::FriendRequests(accept), format!("{label}?")));
-                ui.open_popup("Confirm account action");
-            }
-        }
-        ui.columns(1, "##friendRequestsEnd", false);
-        ui.text(" From folder: ");
-        ui.same_line();
-        ui.set_next_item_width(ui.calc_text_size("WWWWWWWWWWWWWWWWWWWW")[0]);
-        let folder = model
-            .controls
-            .groups
-            .iter()
-            .find(|(id, _)| Some(*id) == self.friend_group)
-            .or_else(|| model.controls.groups.first());
-        let folder_label = folder.map_or("**Default", |(_, name)| name.as_str());
-        if let Some(_combo) = ui.begin_combo("##friendFolder", folder_label) {
-            ui.input_text("##groupSearch", &mut self.friend_folder_search)
-                .hint("Search folders...")
-                .build();
-            let query = self.friend_folder_search.to_lowercase();
-            if !loading && action.is_none() && !self.groups_requested {
-                action = Some(Action::Misc(Misc::LoadGroups));
-                self.groups_requested = true;
-            }
-            for (id, name) in model
-                .controls
-                .groups
-                .iter()
-                .filter(|(_, name)| name.to_lowercase().contains(&query))
-            {
-                let _id = ui.push_id_usize(*id as usize);
-                let selected = folder.is_some_and(|(selected, _)| selected == id);
-                if ui.selectable_config(name).selected(selected).build() {
-                    self.friend_group = Some(*id);
-                }
-                if selected {
-                    ui.set_item_default_focus();
-                }
-            }
-        } else if !loading {
-            self.groups_requested = false;
-        }
-        {
-            let _disabled = ui.begin_disabled(folder.is_none());
-            if ui.button("Remove friends in selected folder")
-                && let Some((id, name)) = folder
-            {
-                self.misc_pending = Some((
-                    Misc::RemoveGroup(*id),
-                    format!("Remove friends in folder '{name}'?"),
-                ));
-                ui.open_popup("Confirm account action");
-            }
-        }
-        ui.separator();
-        if ui.button("Read current scale") {
-            self.minimap_requested = true;
-            self.minimap_edit = model.controls.minimap.unwrap_or_default();
-            action = Some(Action::ReadMinimap);
-        }
-        if self.minimap_read != model.controls.minimap {
-            self.minimap_read = model.controls.minimap;
-            self.minimap_edit = model.controls.minimap.unwrap_or_default();
-        }
-        if self.minimap_read.is_none() && self.minimap_requested {
-            ui.text_disabled("Current scale unavailable; use Read current scale to retry.");
-        }
-        {
-            let _disabled = ui.begin_disabled(self.minimap_read.is_none());
-            ui.set_next_item_width((ui.content_region_avail()[0] - 205.).max(160.));
-            ui.slider_config("Client scale", 0.0, 10.5)
-                .display_format("%.2f")
-                .flags(imgui::SliderFlags::ALWAYS_CLAMP)
-                .build(&mut self.minimap_edit);
-            ui.same_line();
-            ui.set_next_item_width(70.);
-            ui.input_float("##minimapValue", &mut self.minimap_edit)
-                .display_format("%.2f")
-                .build();
-            if ui.button("Apply minimap scale") {
-                self.minimap_edit = (self.minimap_edit.clamp(0., 10.5) * 100.).round() / 100.;
-                action = Some(Action::SetMinimap(self.minimap_edit));
-            }
-        }
-        ui.columns(2, "##loot", false);
-        ui.set_next_item_width(220_f32.min(ui.content_region_avail()[0]));
-        ui.combo_simple_string("##lootType", &mut self.loot_kind, &LOOT.map(|kind| kind.0));
-        if ui.button("Disenchant selected type") {
-            self.misc_pending = Some((
-                Misc::Disenchant(self.loot_kind),
-                format!("Disenchant all {}?", LOOT[self.loot_kind].0),
-            ));
-            ui.open_popup("Confirm account action");
-        }
-        ui.next_column();
-        if ui.button("Refund last purchase") {
-            self.misc_pending = Some((
-                Misc::Refund,
-                "Send a refund request for the last purchase?".into(),
-            ));
-            ui.open_popup("Confirm account action");
-        }
-        help(ui, "Send a request to refund the most recent purchase.");
-        ui.columns(1, "##lootEnd", false);
-        ui.text("Champion name to ID");
-        ui.set_next_item_width((width / 3.).floor());
-        ui.input_text("##championNameToId", &mut self.champion_id_search)
-            .build();
-        let query = self.champion_id_search.trim().to_lowercase();
-        ui.same_line();
-        if !query.is_empty()
-            && let Some((id, name)) = model
-                .draft
-                .champions
-                .iter()
-                .min_by_key(|(_, name)| champion_distance(&query, &name.to_lowercase()))
-        {
-            ui.text_wrapped(format!("{name} ID: {id}"));
-        } else {
-            ui.text(" ID:");
-        }
-        ui.separator();
-        ui.text("Change your Riot ID:");
-        ui.set_next_item_width((width / 4.).floor());
-        ui.input_text("##newName", &mut self.new_name)
-            .hint("Game name")
-            .build();
-        ui.same_line();
-        ui.text("#");
-        ui.same_line();
-        ui.set_next_item_width((width / 5.).floor());
-        ui.input_text("##newTag", &mut self.new_tag)
-            .hint("Tag")
-            .build();
-        ui.same_line();
-        {
-            let _disabled = ui
-                .begin_disabled(self.new_name.trim().is_empty() || self.new_tag.trim().is_empty());
-            if ui.button("Change##riotId") {
-                self.misc_pending = Some((
-                    Misc::RiotId(self.new_name.clone(), self.new_tag.clone()),
-                    format!(
-                        "Change Riot ID to {}#{}?",
-                        self.new_name.trim(),
-                        self.new_tag.trim()
-                    ),
-                ));
-                ui.open_popup("Confirm account action");
-            }
-        }
-        if ui.button("Get email") {
-            ui.open_popup("Get email instructions");
-        }
-        ui.modal_popup("Get email instructions", || {
-            ui.text("Sign in to Riot Support and open My Tickets.");
-            ui.text("Open browser developer tools with Ctrl+Shift+I, then search for 'email' with Ctrl+F.");
-            if ui.button("Open Riot Support") {
-                let support = "https://auth.riotgames.com/authorize?redirect_uri=https://login.playersupport.riotgames.com/login_callback&client_id=player-support-zendesk&ui_locales=en-us%20en-us&response_type=code&scope=openid%20email";
-                self.local_status = reqwest::Url::parse(support)
-                    .map_err(|_| "Invalid Riot Support address".to_owned())
-                    .and_then(|url| crate::windows_ops::open_url(&url))
-                    .err()
-                    .unwrap_or_default();
-                ui.close_current_popup();
-            }
-            ui.same_line();
-            if ui.button("Cancel") {
-                ui.close_current_popup();
-            }
-        });
-        if let Some(_modal) = ui.begin_modal_popup("Confirm account action") {
-            if let Some((_, question)) = &self.misc_pending {
-                ui.text(question);
-            }
-            if ui.button("Confirm") {
-                action = self
-                    .misc_pending
-                    .take()
-                    .map(|(action, _)| Action::Misc(action));
-                ui.close_current_popup();
-            }
-            ui.same_line();
-            if ui.button("Cancel") {
-                self.misc_pending = None;
-                ui.close_current_popup();
-            }
-        }
-        ui.separator();
-        status(ui, &self.local_status);
-        if !model.controls.misc_details.is_empty() {
-            let mut details = model.controls.misc_details.clone();
-            ui.input_text_multiline("##miscResult", &mut details, [-1., 180.])
-                .read_only(true)
-                .build();
-        }
-        action.map(Job::Control)
-    }
-
-    fn capture_warning(&self, ui: &Ui) {
-        if let Some(warning) = self.capture.warning() {
-            ui.text_colored(palette::STATUS_ERROR, warning);
-        }
-    }
-
-    fn capture_setting(&mut self, ui: &Ui) {
-        let preference = self.prefs.stream_proof;
-        let mut requested = preference;
-        if ui.checkbox("Windows capture preference", &mut requested) {
-            self.capture.pending = Some(requested);
-        }
-        if !preference && self.capture.may_need_removal() {
-            ui.same_line();
-            if ui.small_button("Request removal") {
-                self.capture.pending = Some(false);
-            }
-        }
-        {
-            let color = if self.capture.warning().is_some() {
-                palette::STATUS_ERROR
-            } else {
-                palette::STATUS
-            };
-            let _color = ui.push_style_color(StyleColor::Text, color);
-            ui.text_wrapped(self.capture.status(preference));
-        }
-        ui.text_wrapped("On asks Windows to exclude this window from supported captures. Recording is still possible.");
-    }
-
-    pub fn capture_fixture(&mut self, ui: &Ui) {
-        ui.window("Settings | Offline simulation")
-            .position([0., 0.], imgui::Condition::Always)
-            .size(ui.io().display_size, imgui::Condition::Always)
-            .flags(WindowFlags::NO_SAVED_SETTINGS | WindowFlags::NO_MOVE | WindowFlags::NO_RESIZE)
-            .build(|| {
-                ui.text("Simulated Windows responses. No system setting or preferences file is changed.");
-                ui.separator();
-                self.capture_warning(ui);
-                self.capture_setting(ui);
-            });
-    }
-
-    fn settings(&mut self, ui: &Ui, model: &Model, loading: Option<&str>) -> Option<Job> {
-        if ui.checkbox("Auto-rename", &mut self.prefs.auto_rename) {
-            self.local_status = self.prefs.save().err().unwrap_or_default();
-        }
-        help(ui, "Automatically renames the program on launch.");
-        self.capture_setting(ui);
-        if ui.checkbox("Launch client without admin", &mut self.prefs.no_admin) {
-            self.local_status = self.prefs.save().err().unwrap_or_default();
-        }
-        if ui.button("Reset window size") {
-            self.reset_window = true;
-        }
-        ui.same_line();
-        let [width, height] = ui.io().display_size;
-        ui.text(format!("{width:.0}x{height:.0}"));
-        ui.separator();
-        ui.text("League path:");
-        if !self.install_initialized {
-            self.install_initialized = true;
-            if self.prefs.install.is_empty()
-                && let Some(path) = crate::lcu::detect_league_installation()
-            {
-                self.prefs.install = path.to_string_lossy().into();
-            }
-        }
-        ui.set_next_item_width((ui.content_region_avail()[0] - 185.).max(200.));
-        let entered = ui
-            .input_text("##leaguePath", &mut self.prefs.install)
-            .enter_returns_true(true)
-            .build();
-        let mut save_path = entered || ui.is_item_deactivated_after_edit();
-        ui.same_line();
-        if ui.button("Try to auto detect path") {
-            if let Some(path) = crate::lcu::detect_league_installation() {
-                self.prefs.install = path.to_string_lossy().into();
-                save_path = true;
-            } else {
-                self.local_status =
-                    "Could not detect the League installation. Enter its path above.".into();
-                save_path = false;
-            }
-        }
-        if save_path {
-            self.local_status =
-                if self.prefs.install.trim().is_empty() || self.prefs.install_path().is_some() {
-                    self.prefs
-                        .save()
-                        .err()
-                        .unwrap_or_else(|| "Path saved. Restart F1t to reconnect using it.".into())
-                } else {
-                    "Select the folder containing LeagueClient.exe".into()
-                };
-        }
-        if crate::lcu::selected_process() != 0 && ui.button("Use default client") {
-            self.client_request = Some(0);
-        }
-        ui.separator();
-        ui.text("In-game settings backup:");
-        ui.same_line();
-        let mut action = None;
-        {
-            let _disabled = ui.begin_disabled(!model.connected || loading.is_some());
-            if ui.button("Export") {
-                action = Some(Job::Control(Action::ExportSettings));
-            }
-            ui.same_line();
-            if ui.button("Import") {
-                ui.open_popup("Import settings");
-            }
-            ui.modal_popup("Import settings", || {
-                ui.text("Replace current game and input settings with the available backup?");
-                if ui.button("Import backup") {
-                    action = Some(Job::Control(Action::ImportSettings));
-                    ui.close_current_popup();
-                }
-                ui.same_line();
-                if ui.button("Cancel") {
-                    ui.close_current_popup();
-                }
-            });
-        }
-        help(
-            ui,
-            "Backs up keybinds, HUD scale and other in-game options. Both versions use F1tExt/game_settings_backup.JSON. Import also accepts an older F1tRust backup when no shared backup exists.",
-        );
-        ui.separator();
-        ui.text_disabled("Clean logs closes the Riot/League clients first.");
-        let _disabled = ui.begin_disabled(loading.is_some());
-        for (index, (label, clean)) in [("Clean logs", true), ("Force close client", false)]
-            .into_iter()
-            .enumerate()
-        {
-            if index != 0 {
-                ui.same_line();
-            }
-            if ui.button(label) {
-                self.cleanup_pending = Some(clean);
-                ui.open_popup("Confirm client maintenance");
-            }
-        }
-        if let Some(_modal) = ui.begin_modal_popup("Confirm client maintenance") {
-            ui.text(if self.cleanup_pending == Some(true) {
-                "Close the client and remove its logs and disposable cache?"
-            } else {
-                "Force close this League and Riot client installation?"
-            });
-            if ui.button("Confirm") {
-                action = self
-                    .cleanup_pending
-                    .take()
-                    .map(|clean| Job::Control(Action::Cleanup(clean)));
-                ui.close_current_popup();
-            }
-            ui.same_line();
-            if ui.button("Cancel") {
-                self.cleanup_pending = None;
-                ui.close_current_popup();
-            }
-        }
-        status(ui, &self.local_status);
-        ui.text_colored([0.6, 0.6, 0.6, 1.], "Original Developer: omur");
-        action
-    }
-
     fn launch(&mut self, ui: &Ui) -> Option<Job> {
-        if ui.button("Launch client") {
+        section(ui, "Connect to League");
+        ui.text_wrapped("F1tExt connects automatically when the League client is ready. If League is open, sign in and wait for your player name.");
+        ui.spacing();
+        if primary(ui, "Launch client") && self.live {
             self.status = self
                 .prefs
                 .launch()
                 .err()
                 .unwrap_or_else(|| "Client launch requested".into());
         }
+        ui.same_line();
+        ui.text_disabled(
+            "If the client cannot be found, check the installation folder in Settings.",
+        );
+        status(ui, &self.status);
+        section(ui, "Launch options");
         let locales = [
             ("en_US", "English (US)"),
             ("ja_JP", "Japanese"),
@@ -2700,7 +2036,7 @@ impl View {
             ("pl_PL", "Polish"),
             ("ru_RU", "Russian"),
             ("fr_FR", "French"),
-            ("tr_TR", "Turkce"),
+            ("tr_TR", "Türkçe"),
             ("pt_BR", "Portuguese (Brazil)"),
             ("cs_CZ", "Czech"),
             ("el_GR", "Greek"),
@@ -2725,6 +2061,7 @@ impl View {
             .iter()
             .find(|(code, _)| *code == self.prefs.locale)
             .map_or(self.prefs.locale.as_str(), |(_, name)| *name);
+        ui.set_next_item_width(260.);
         if let Some(_combo) =
             ui.begin_combo("Language", format!("{language} ({})", self.prefs.locale))
         {
@@ -2735,11 +2072,15 @@ impl View {
                     .build()
                 {
                     self.prefs.set_locale(code);
-                    self.status = self.prefs.save().err().unwrap_or_default();
+                    self.saves.record(self.prefs.save());
                 }
             }
         }
-        ui.text("Client launch arguments:");
+        ui.text("Client launch arguments");
+        help(
+            ui,
+            "Advanced options for the next launch. Only use arguments you understand.",
+        );
         ui.set_next_item_width(-1.);
         if ui
             .input_text("##launchArgs", &mut self.prefs.arguments)
@@ -2747,752 +2088,32 @@ impl View {
             .build()
             || ui.is_item_deactivated_after_edit()
         {
-            self.status = self.prefs.save().err().unwrap_or_default();
+            self.saves.record(self.prefs.save());
         }
-        let legacy = ui.button("Launch legacy client");
-        status(ui, &self.status);
-        legacy.then_some(Job::Control(Action::LaunchLegacy))
+        section(ui, "Legacy client");
+        ui.text_disabled(
+            "Use a separate legacy configuration. This can close a running League client.",
+        );
+        if ui.button("Launch legacy client...") {
+            ui.open_popup("Confirm legacy launch");
+        }
+        if let Some(_popup) = ui.begin_modal_popup("Confirm legacy launch") {
+            ui.text("Close the current League client if needed and use the legacy configuration?");
+            let launch = ui.button("Launch legacy client");
+            ui.same_line();
+            if cancel(ui) {
+                ui.close_current_popup();
+            } else if launch {
+                ui.close_current_popup();
+                return Some(Job::Control(Action::LaunchLegacy));
+            }
+        }
+        None
     }
 
-    pub fn draw(
-        &mut self,
-        ui: &Ui,
-        model: &Model,
-        loading: Option<&str>,
-        error: &str,
-        prefer_stats: bool,
-        fixture_help: Option<&str>,
-    ) -> Option<Job> {
-        let mut action = None;
-        self.game_visible = false;
-        self.misc_visible = false;
-        self.process_menu_open = false;
-        ui.window("##F1t")
-            .position([0., 0.], imgui::Condition::Always)
-            .size(ui.io().display_size, imgui::Condition::Always)
-            .flags(
-                WindowFlags::NO_TITLE_BAR
-                    | WindowFlags::NO_MOVE
-                    | WindowFlags::NO_RESIZE
-                    | WindowFlags::NO_SAVED_SETTINGS,
-            )
-            .build(|| {
-                ui.text(format!(
-                    "{} - {} | {}",
-                    crate::APP_NAME,
-                    if !self.display_patch.is_empty() && model.connected {
-                        self.display_patch.as_str()
-                    } else {
-                        self.patch.version().unwrap_or("-")
-                    },
-                    if model.connected {
-                        format!("Connected to: {}", model.player.name)
-                    } else {
-                        "Waiting for League client".into()
-                    }
-                ));
-                let [x, y] = ui.cursor_pos();
-                ui.set_cursor_pos([x, y - 2.]);
-                ui.separator();
-                status(ui, &self.saves.error);
-                self.capture_warning(ui);
-                if let Some(help) = fixture_help {
-                    ui.text("Offline fixture | Game | Champ select");
-                    ui.separator();
-                    ui.text("Bottom lane");
-                    // Both isolated Counter fixtures seed a fixed pickable list.
-                    if let Some(Job::CounterPickable(_, session, attempt)) = counter_controls(ui, model, self) {
-                        self.counter_pickable_needed = false;
-                        self.counter_pickable_pending = true;
-                        self.finish_availability(model, session, attempt, String::new());
-                    }
-                    ui.separator();
-                    ui.text_disabled(help);
-                    return;
-                }
-                if let Some(_tabs) = ui.tab_bar("##tabs") {
-                    if !model.connected {
-                        if let Some(_tab) = ui.tab_item("Launch") {
-                            action = self.launch(ui);
-                        }
-                    } else {
-                        if let Some(_tab) = ui.tab_item("Game") {
-                            self.game_visible = true;
-                            let _disabled =
-                                ui.begin_disabled(loading.is_some() || !model.connected);
-                            action = game(ui, model, self, loading, error);
-                        }
-                        if let Some(_tab) = ui.tab_item("Profile") {
-                            self.message(ui, model, loading, error);
-                            let _disabled = ui.begin_disabled(loading.is_some());
-                            action = self.profile(ui, model, loading.is_some());
-                        }
-                        if let Some(_tab) = ui.tab_item("Info") {
-                            if let Some(label) = loading {
-                                ui.text_disabled(label);
-                            }
-                            let _disabled =
-                                ui.begin_disabled(loading.is_some() || !model.connected);
-                            ui.set_next_item_width(130.);
-                            ui.combo_simple_string(
-                                "##lookupType",
-                                &mut self.lookup_type,
-                                &["Riot ID", "PUUID", "Summoner ID"],
-                            );
-                            ui.same_line();
-                            ui.set_next_item_width((ui.content_region_avail()[0] - 160.).max(180.));
-                            let entered = ui
-                                .input_text("##lookup", &mut self.prefs.player_name)
-                                .hint(["Name#TAG", "Player PUUID", "Summoner ID"][self.lookup_type])
-                                .enter_returns_true(true)
-                                .build();
-                            if ui.is_item_deactivated_after_edit() {
-                                self.local_status = self.prefs.save().err().unwrap_or_default();
-                            }
-                            ui.same_line();
-                            if ui.button("Search") || entered {
-                                action = Some(match self.lookup_type {
-                                    0 => Job::Inspect(Some(self.prefs.player_name.clone())),
-                                    mode => Job::InspectById(
-                                        mode == 1,
-                                        self.prefs.player_name.clone(),
-                                    ),
-                                });
-                            }
-                            ui.same_line();
-                            if ui.button("Me") {
-                                action = Some(Job::Inspect(None));
-                            }
-                            if let Some((player, _)) = &model.inspected {
-                                section(ui, "Player");
-                                ui.text(&player.name);
-                                ui.text_disabled(format!("Summoner ID: {}", model.inspected_id));
-                            }
-                            {
-                                let _disabled = ui.begin_disabled(model.inspected.is_none());
-                                for (label, op) in [
-                                    ("Invite to lobby", stats::Social::Lobby),
-                                    ("Invite to friends", stats::Social::Friend),
-                                    ("Add to block list", stats::Social::Block),
-                                ] {
-                                    if ui.button(label) {
-                                        action = Some(Job::Social(op));
-                                    }
-                                    ui.same_line();
-                                }
-                                if ui.button("Rank") {
-                                    action = Some(Job::InspectRank);
-                                }
-                                help(
-                                    ui,
-                                    "Real ranked stats of the looked-up player, read from /lol-ranked/v1/ranked-stats/{puuid}",
-                                );
-                            }
-                            if let Some((_, ranks)) = &model.inspected
-                                && !ranks.is_empty()
-                            {
-                                ui.text_wrapped(ranks.join("\n"));
-                            }
-                            if loading.is_none() {
-                                status(
-                                    ui,
-                                    if error.is_empty() { model.inspected_notice } else { error },
-                                );
-                            }
-                            if ui.button("Copy to clipboard") {
-                                ui.set_clipboard_text(model.inspected_json.as_ref());
-                            }
-                            if !model.inspected_json.is_empty() {
-                                let mut json = model.inspected_json.to_string();
-                                ui.input_text_multiline("##infoResult", &mut json, [-1., 350.])
-                                    .read_only(true)
-                                    .build();
-                            }
-                        }
-                        let flags = if self.opened || !prefer_stats {
-                            imgui::TabItemFlags::empty()
-                        } else {
-                            imgui::TabItemFlags::SET_SELECTED
-                        };
-                        if let Some(_tab) = ui.tab_item_with_flags("Stats", None, flags) {
-                            action = self.stats_page(ui, model, loading, error);
-                        }
-                        self.opened = true;
-                        if let Some(_tab) = ui.tab_item("Misc") {
-                            self.misc_visible = true;
-                            if let Some(label) = loading {
-                                ui.text_disabled(label);
-                            } else {
-                                status(ui, &model.controls.misc_notice);
-                                if !error.is_empty() && error != model.controls.misc_notice {
-                                    status(ui, error);
-                                }
-                            }
-                            let _disabled = ui.begin_disabled(loading.is_some());
-                            action = self.misc(ui, model, loading.is_some());
-                        }
-                    }
-                    if let Some(_tab) = ui.tab_item("Settings") {
-                        self.message(ui, model, loading, error);
-                        action = self.settings(ui, model, loading);
-                    }
-                }
-            });
-        action
-    }
-
-    pub fn stats_page(
-        &mut self,
-        ui: &Ui,
-        m: &Model,
-        loading: Option<&str>,
-        error: &str,
-    ) -> Option<Job> {
-        if let Some(label) = loading {
-            ui.text_disabled(label);
-        }
-        status(ui, error);
-        let _disabled = ui.begin_disabled(loading.is_some() || !m.connected);
-        let mut job = None;
-        let style = ui.clone_style();
-        let width = ui.window_size()[0] - style.window_padding[0] * 2.;
-        let line = ui.text_line_height() + style.cell_padding[1] * 2.;
-        section(ui, "Account");
-        ui.columns(3, "##account", false);
-        ui.set_column_width(0, width * 0.42);
-        ui.set_column_width(1, width * 0.20);
-        if ui.button("Refresh ranked") {
-            job = Some(Job::Rank);
-        }
-        help(ui, "Reads ranked stats from the connected client.");
-        if !m.ranks.is_empty() {
-            ui.text_wrapped(m.ranks.join("\n"));
-        }
-        ui.next_column();
-        if ui.button("Restrictions") {
-            job = Some(Job::Restrictions);
-        }
-        help(ui, "Reads chat restrictions, ban status and reform cards.");
-        if !m.restrictions.is_empty() {
-            ui.text_wrapped(m.restrictions.join("\n"));
-        }
-        ui.next_column();
-        if ui.button("Load mastery") {
-            job = Some(Job::Mastery);
-        }
-        help(ui, "Reads mastery level, points and tokens per champion.");
-        if !m.mastery.is_empty() {
-            let flags = (SCROLL_TABLE - T::SCROLL_X) | T::NO_HOST_EXTEND_X;
-            if let Some(_table) =
-                ui.begin_table_with_sizing("##mastery", 4, flags, [0., line * 6.], 0.)
-            {
-                ui.table_setup_scroll_freeze(0, 1);
-                for header in ["Champion", "Level", "Points", "Tokens"] {
-                    ui.table_setup_column(header);
-                }
-                ui.table_headers_row();
-                for (name, level, points, tokens) in &m.mastery {
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    ui.text(name);
-                    cells(
-                        ui,
-                        &[level.to_string(), points.to_string(), tokens.to_string()],
-                    );
-                }
-            }
-        }
-        ui.columns(1, "##account_end", false);
-        section(ui, "Match history");
-        if ui.button("Load last 20 matches") {
-            job = Some(Job::History);
-        }
-        help(
-            ui,
-            "Loads the latest 20 matches. Click a row to see the players and results.",
-        );
-        if !m.matches.is_empty() {
-            ui.same_line();
-            let wins = m.matches.iter().filter(|m| m.won).count();
-            ui.text_disabled(format!(
-                "{} games, {wins}W {}L",
-                m.matches.len(),
-                m.matches.len() - wins
-            ));
-            let width = ui.content_region_avail()[0];
-            let table_height = ui.text_line_height_with_spacing() * 9.;
-            let summary = stats::summary(&m.matches);
-            let kda = |r: &stats::Summary| {
-                format!(
-                    "{:.1} / {:.1} / {:.1}",
-                    r.kills as f64 / r.games as f64,
-                    r.deaths as f64 / r.games as f64,
-                    r.assists as f64 / r.games as f64
-                )
-            };
-            let summary_headers = ["Champion", "G", "W/L", "WR", "KDA"];
-            let history_headers = ["#", "Champion", "Res", "KDA", "Queue", "Time", "Date"];
-            let mut summary_widths = summary_headers.map(|header| ui.calc_text_size(header)[0]);
-            let mut history_widths = history_headers.map(|header| ui.calc_text_size(header)[0]);
-            history_widths[0] = 26.;
-            for row in &summary {
-                for (column, value) in summary_widths.iter_mut().zip([
-                    row.champion.clone(),
-                    row.games.to_string(),
-                    format!("{}/{}", row.wins, row.games - row.wins),
-                    format!("{}%", row.wins * 100 / row.games),
-                    kda(row),
-                ]) {
-                    *column = column.max(ui.calc_text_size(value)[0]);
-                }
-            }
-            for row in &m.matches {
-                let score = format!("{}/{}/{}", row.kills, row.deaths, row.assists);
-                for (column, value) in history_widths[1..].iter_mut().zip([
-                    row.champion.as_str(),
-                    if row.won { "Win" } else { "Loss" },
-                    &score,
-                    &row.queue,
-                    &row.time,
-                    &row.date,
-                ]) {
-                    *column = column.max(ui.calc_text_size(value)[0]);
-                }
-            }
-            let natural = |columns: &[f32]| {
-                columns.iter().sum::<f32>()
-                    + columns.len() as f32 * style.cell_padding[0] * 2.
-                    + style.scrollbar_size
-                    + 4.
-            };
-            let summary_width = natural(&summary_widths).min(width * 0.44);
-            let history_width =
-                natural(&history_widths).min(width - summary_width - style.item_spacing[0]);
-            if let Some(_table) = ui.begin_table_with_sizing(
-                "##history",
-                history_headers.len(),
-                SCROLL_TABLE,
-                [history_width, table_height],
-                0.,
-            ) {
-                ui.table_setup_column_with(imgui::TableColumnSetup {
-                    flags: imgui::TableColumnFlags::WIDTH_FIXED,
-                    init_width_or_weight: history_widths[0],
-                    ..imgui::TableColumnSetup::new(history_headers[0])
-                });
-                for header in &history_headers[1..] {
-                    ui.table_setup_column(header);
-                }
-                ui.table_setup_scroll_freeze(0, 1);
-                ui.table_headers_row();
-                for (i, row) in m.matches.iter().enumerate() {
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    let _id = ui.push_id_usize(i);
-                    let number_position = ui.cursor_pos();
-                    let selected = m
-                        .detail
-                        .as_ref()
-                        .is_some_and(|(match_row, _)| match_row.id == row.id);
-                    if ui
-                        .selectable_config("##matchRow")
-                        .selected(selected)
-                        .flags(
-                            imgui::SelectableFlags::SPAN_ALL_COLUMNS
-                                | imgui::SelectableFlags::ALLOW_ITEM_OVERLAP,
-                        )
-                        .build()
-                    {
-                        job = Some(Job::Detail(row.id));
-                    }
-                    ui.set_cursor_pos(number_position);
-                    ui.text((i + 1).to_string());
-                    ui.table_next_column();
-                    ui.text(&row.champion);
-                    ui.table_next_column();
-                    result(ui, row.won);
-                    cells(
-                        ui,
-                        &[
-                            format!("{}/{}/{}", row.kills, row.deaths, row.assists),
-                            row.queue.clone(),
-                            row.time.clone(),
-                            row.date.clone(),
-                        ],
-                    );
-                }
-            }
-            ui.same_line();
-            table(
-                ui,
-                "##summary",
-                &summary_headers,
-                [summary_width, table_height],
-                || {
-                    for r in &summary {
-                        ui.table_next_row();
-                        cells(
-                            ui,
-                            &[
-                                r.champion.clone(),
-                                r.games.to_string(),
-                                format!("{}/{}", r.wins, r.games - r.wins),
-                            ],
-                        );
-                        ui.table_next_column();
-                        let rate = r.wins * 100 / r.games;
-                        let color = if rate >= 50 {
-                            palette::WIN
-                        } else {
-                            palette::LOSS
-                        };
-                        ui.text_colored(color, format!("{rate}%"));
-                        ui.table_next_column();
-                        ui.text(kda(r));
-                    }
-                },
-            );
-        }
-        if let Some((game, rows)) = &m.detail {
-            let index = m
-                .matches
-                .iter()
-                .position(|row| row.id == game.id)
-                .map_or(0, |i| i + 1);
-            section(
-                ui,
-                &format!("Match #{index} - {} on {}", game.queue, game.champion),
-            );
-            let friends = rows.iter().filter(|row| row.person.friend).count();
-            ui.text_disabled(format!(
-                "{} players, {friends} on your friend list",
-                rows.len()
-            ));
-            ui.text_disabled("Click a name to copy it, right-click to copy the puuid - both paste straight into the Info tab.");
-            let totals = |team| {
-                rows.iter()
-                    .filter(|p| p.team == team)
-                    .fold((0, 0), |(kills, gold), p| (kills + p.kills, gold + p.gold))
-            };
-            let (blue_kills, blue_gold) = totals(100);
-            let (red_kills, red_gold) = totals(200);
-            ui.text_colored(
-                palette::BLUE_TEAM,
-                format!("Blue {blue_kills} kills, {} gold", short_number(blue_gold)),
-            );
-            ui.same_line();
-            ui.text_disabled("vs");
-            ui.same_line();
-            ui.text_colored(
-                palette::RED_TEAM,
-                format!("Red {red_kills} kills, {} gold", short_number(red_gold)),
-            );
-            let headers = [
-                "Team", "Player", "Lane", "Champion", "KDA", "KP", "DMG", "CS", "Gold", "VS", "Lv",
-                "Rank", "Res",
-            ];
-            let header_help = [
-                None,
-                None,
-                None,
-                None,
-                Some("Kills / Deaths / Assists"),
-                Some("Kill participation - share of the team's kills this player was in on"),
-                Some("Damage dealt to champions"),
-                Some("Creep score - minions and jungle camps"),
-                Some("Gold earned"),
-                Some("Vision score"),
-                Some("Champion level at the end of the game"),
-                None,
-                Some("Result"),
-            ];
-            let scrollbar = if self.detail_scrollbar {
-                style.scrollbar_size
-            } else {
-                0.
-            };
-            let height = (rows.len() + 1) as f32 * line + scrollbar + 2.;
-            let flags = SCROLL_TABLE | T::SORTABLE | T::SORT_TRISTATE;
-            if let Some(_table) =
-                ui.begin_table_with_sizing("##detail", headers.len(), flags, [0., height], 0.)
-            {
-                ui.table_setup_scroll_freeze(2, 1);
-                for header in headers {
-                    ui.table_setup_column(header);
-                }
-                ui.table_next_row_with_flags(imgui::TableRowFlags::HEADERS);
-                for (column, (header, explanation)) in
-                    headers.into_iter().zip(header_help).enumerate()
-                {
-                    if ui.table_set_column_index(column) {
-                        ui.table_header(header);
-                        if let Some(explanation) = explanation
-                            && ui.is_item_hovered()
-                        {
-                            ui.tooltip_text(explanation);
-                        }
-                    }
-                }
-                self.detail_scrollbar = ui.scroll_max_x() > 0.;
-                let mut order: Vec<_> = rows.iter().enumerate().collect();
-                let participation = |p: &stats::Participant| {
-                    let kills = match p.team {
-                        100 => blue_kills,
-                        200 => red_kills,
-                        _ => 0,
-                    };
-                    (100 * (p.kills + p.assists))
-                        .checked_div(kills)
-                        .unwrap_or(0)
-                };
-                if let Some(mut specs) = ui.table_sort_specs_mut() {
-                    if let Some(spec) = specs.specs().iter().next() {
-                        order.sort_by(|(_, a), (_, b)| {
-                            let comparison = match spec.column_idx() {
-                                0 => a.team.cmp(&b.team),
-                                1 => a
-                                    .person
-                                    .name
-                                    .to_lowercase()
-                                    .cmp(&b.person.name.to_lowercase()),
-                                2 => a.lane.cmp(b.lane),
-                                3 => a.champion.cmp(&b.champion),
-                                4 => a.kills.cmp(&b.kills),
-                                5 => participation(a).cmp(&participation(b)),
-                                6 => a.damage.cmp(&b.damage),
-                                7 => a.cs.cmp(&b.cs),
-                                8 => a.gold.cmp(&b.gold),
-                                9 => a.vision.cmp(&b.vision),
-                                10 => a.level.cmp(&b.level),
-                                11 => a.match_rank(game).cmp(b.match_rank(game)),
-                                12 => a.won.cmp(&b.won),
-                                _ => std::cmp::Ordering::Equal,
-                            };
-                            if spec.sort_direction() == Some(imgui::TableSortDirection::Descending)
-                            {
-                                comparison.reverse()
-                            } else {
-                                comparison
-                            }
-                        });
-                    }
-                    specs.set_sorted();
-                }
-                for (index, p) in order {
-                    let _row = ui.push_id_usize(index);
-                    let (team, color) = match p.team {
-                        100 => ("Blue", palette::BLUE_TEAM),
-                        200 => ("Red", palette::RED_TEAM),
-                        _ => ("-", palette::BLUE_TEAM),
-                    };
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    if p.team == 100 || p.team == 200 {
-                        ui.text_colored(color, team);
-                    } else {
-                        ui.text_disabled(team);
-                    }
-                    ui.table_next_column();
-                    {
-                        let color = if p.person.friend {
-                            palette::FRIEND
-                        } else {
-                            color
-                        };
-                        let _color = ui.push_style_color(StyleColor::Text, color);
-                        if ui.selectable(&p.person.name) {
-                            ui.set_clipboard_text(&p.person.name);
-                        }
-                        if ui.is_item_clicked_with_button(imgui::MouseButton::Right)
-                            && !p.person.puuid.is_empty()
-                        {
-                            ui.set_clipboard_text(&p.person.puuid);
-                        }
-                    }
-                    if ui.is_item_hovered() {
-                        let id = if p.person.puuid.is_empty() {
-                            "(no puuid)"
-                        } else {
-                            &p.person.puuid
-                        };
-                        ui.tooltip_text(format!(
-                            "{}\n{id}\n\nleft click: copy name\nright click: copy puuid",
-                            p.person.name,
-                        ));
-                    }
-                    ui.table_next_column();
-                    ui.text_disabled(if p.lane.is_empty() { "-" } else { p.lane });
-                    ui.table_next_column();
-                    ui.text(&p.champion);
-                    ui.table_next_column();
-                    ui.text(&p.kda);
-                    ui.table_next_column();
-                    ui.text(format!("{}%", participation(p)));
-                    ui.table_next_column();
-                    ui.text(short_number(p.damage));
-                    if ui.is_item_hovered() {
-                        ui.tooltip_text(p.damage.to_string());
-                    }
-                    ui.table_next_column();
-                    ui.text(p.cs.to_string());
-                    if ui.is_item_hovered()
-                        && let Some(rate) = game.cs_per_minute(p.cs)
-                    {
-                        ui.tooltip_text(format!("{rate:.1} per minute"));
-                    }
-                    ui.table_next_column();
-                    ui.text(short_number(p.gold));
-                    ui.table_next_column();
-                    ui.text_disabled(p.vision.to_string());
-                    ui.table_next_column();
-                    ui.text_disabled(p.level.to_string());
-                    ui.table_next_column();
-                    ui.text_disabled(p.match_rank(game));
-                    if ui.is_item_hovered() {
-                        let (solo, flex) = p.rank_labels();
-                        ui.tooltip_text(format!("Solo/Duo: {solo}\nFlex: {flex}"));
-                    }
-                    ui.table_next_column();
-                    result(ui, p.won);
-                }
-            }
-        } else {
-            self.detail_scrollbar = false;
-        }
-        section(ui, "Players from those games");
-        if ui.button("Load players") {
-            job = Some(Job::People);
-        }
-        ui.same_line();
-        ui.set_next_item_width(160.);
-        ui.input_text("##playerFilter", &mut self.filter)
-            .hint("search a nick")
-            .build();
-        help(
-            ui,
-            "Click a player to see which of your last 20 matches you played together.",
-        );
-        if !m.people.is_empty() {
-            ui.same_line();
-            let friends = m.people.iter().filter(|p| p.friend).count();
-            ui.text_disabled(format!(
-                "{} players, {friends} on your friend list",
-                m.people.len()
-            ));
-            let height = line * 13. + 2.;
-            let left = (ui.content_region_avail()[0] * 0.27).clamp(180., 240.);
-            let filter = self.filter.to_lowercase();
-            table(ui, "##players", &["Player"], [left, height], || {
-                let mut found = false;
-                for (i, p) in m
-                    .people
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.name.to_lowercase().contains(&filter))
-                {
-                    found = true;
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    let _color = p
-                        .friend
-                        .then(|| ui.push_style_color(StyleColor::Text, palette::FRIEND));
-                    let selected =
-                        !self.cleared && m.shared.as_ref().is_some_and(|v| v.0 == p.name);
-                    if ui
-                        .selectable_config(format!("{}##player{i}", p.name))
-                        .selected(selected)
-                        .build()
-                    {
-                        self.cleared = false;
-                        job = Some(Job::Shared(p.clone()));
-                    }
-                }
-                if !found {
-                    ui.table_next_row();
-                    ui.table_next_column();
-                    ui.text_disabled(format!("No player matches \"{}\"", self.filter));
-                }
-            });
-            ui.same_line();
-            ui.child_window("##sharedPane")
-                .size([0., height])
-                .build(|| {
-                    if let Some((name, rows, failed)) = m.shared.as_ref().filter(|_| !self.cleared)
-                    {
-                        ui.text_wrapped(format!("Matches with {name}"));
-                        let wins = rows.iter().filter(|(_, m, _)| m.won).count();
-                        let total = m.matches.len();
-                        let summary = if total == 0 {
-                            "Load the match history first".to_owned()
-                        } else if rows.is_empty() && *failed == 0 {
-                            format!("Not in any of your last {total} matches")
-                        } else if rows.is_empty() {
-                            format!(
-                                "Not found in the last {total} matches ({failed} could not be read)"
-                            )
-                        } else {
-                            let mut summary = format!(
-                                "{} of your last {total} matches - {wins}W {}L",
-                                rows.len(),
-                                rows.len() - wins
-                            );
-                            if *failed > 0 {
-                                summary.push_str(&format!(" ({failed} games could not be read)"));
-                            }
-                            summary
-                        };
-                        ui.text_wrapped(summary);
-                        if !rows.is_empty() {
-                            let h = (line * (rows.len() as f32 + 1.) + 2.).min(
-                                (ui.content_region_avail()[1] - ui.frame_height_with_spacing())
-                                    .max(line * 3.),
-                            );
-                            table(
-                                ui,
-                                "##shared",
-                                &[
-                                    "#",
-                                    "Your champion",
-                                    "Their champion",
-                                    "Side",
-                                    "Result",
-                                    "Date",
-                                ],
-                                [0., h],
-                                || {
-                                    for (i, m, p) in rows {
-                                        ui.table_next_row();
-                                        cells(
-                                            ui,
-                                            &[
-                                                i.to_string(),
-                                                m.champion.clone(),
-                                                p.champion.clone(),
-                                            ],
-                                        );
-                                        ui.table_next_column();
-                                        ui.text_disabled(if p.won == m.won {
-                                            "with you"
-                                        } else {
-                                            "against"
-                                        });
-                                        ui.table_next_column();
-                                        result(ui, m.won);
-                                        ui.table_next_column();
-                                        ui.text(&m.date);
-                                    }
-                                },
-                            );
-                        }
-                        if ui.small_button("Clear") {
-                            self.cleared = true;
-                        }
-                    } else {
-                        ui.text_disabled("Select a player to see shared matches.");
-                    }
-                });
-        }
-        job
+    pub fn prepare_preview(&mut self) {
+        // Synthetic Settings must never inspect the host installation.
+        self.install_initialized = true;
     }
 }
 
@@ -3503,6 +2124,111 @@ mod tests {
     use crate::lcu::{Lcu, MockRequest};
     use serde_json::json;
     use std::{sync::mpsc, time::Instant};
+
+    #[test]
+    fn build_confirmation_counts_hidden_targets_and_rejects_ambiguous_or_missing_ids() {
+        use crate::builds::{Action, Lists};
+        let mut lists = Lists {
+            sets: vec![
+                ("a".into(), "Practice".into()),
+                ("b".into(), "Other".into()),
+            ],
+            runes: vec![(5, "Practice page".into())],
+            builtin_runes: vec!["Built in".into()],
+            ..Default::default()
+        };
+        let single = Action::DeleteSets(["b".into()].into());
+        let all = Action::DeleteImported(["a".into(), "b".into()].into(), [5].into());
+        let review = deletion_summary(&single, &lists, "").unwrap();
+        assert_eq!(review.target, "1 item set");
+        assert_eq!(review.hidden, 0);
+        assert_eq!(review.entries[0].label(), "Item set · Other");
+        let review = deletion_summary(&all, &lists, " PracTice ").unwrap();
+        assert_eq!(review.target, "2 item sets and 1 rune page");
+        assert_eq!(review.hidden, 1);
+        assert_eq!(
+            review
+                .entries
+                .iter()
+                .map(ReviewedEntry::label)
+                .collect::<Vec<_>>(),
+            [
+                "Item set · Practice",
+                "Item set · Other (hidden)",
+                "Rune page · Practice page"
+            ]
+        );
+        lists.runes[0].1 = "Practice\tpage".into();
+        let changed = deletion_summary(&all, &lists, "Practice").unwrap();
+        assert_eq!(review.entries[2].label(), changed.entries[2].label());
+        assert_ne!(review, changed);
+        lists.sets.push(("b".into(), "Duplicate".into()));
+        assert_eq!(deletion_summary(&single, &lists, "Practice"), None);
+        lists.sets.clear();
+        assert_eq!(deletion_summary(&single, &lists, ""), None);
+    }
+
+    #[test]
+    fn skipped_renamed_entries_stay_unselected_after_refresh_and_retry() {
+        use crate::builds::{Action, Lists};
+        let mut lists = Lists {
+            account: 7,
+            sets: vec![
+                ("a".into(), "Shown".into()),
+                ("b".into(), "Unchanged".into()),
+            ],
+            runes: vec![(2, "Shown".into())],
+            ..Default::default()
+        };
+        let mut view = View {
+            build_filter: "Shown".into(),
+            set_selection: lists.sets.iter().cloned().collect(),
+            rune_selection: lists.runes.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let pages = json!([{"id":2,"name":"Replacement","isDeletable":true}]);
+        let get = |endpoint, value| MockRequest {
+            method: reqwest::Method::GET,
+            endpoint,
+            body: None,
+            result: Ok(value),
+        };
+        let mut client = Lcu::mocked([
+            get("/lol-login/v1/session", json!({"summonerId":7})),
+            get("/lol-perks/v1/pages", pages.clone()),
+            get(
+                "/lol-item-sets/v1/item-sets/7/sets",
+                json!({"itemSets":[
+                    {"uid":"a","title":"Replacement"},{"uid":"b","title":"Unchanged"}
+                ]}),
+            ),
+            get("/lol-perks/v1/pages", pages),
+        ]);
+        crate::builds::run(&mut client, 1, &mut lists, Action::DeleteRunes([2].into())).unwrap();
+        client.assert_mock_complete();
+        assert!(lists.notice.contains("skipped"));
+        view.retain_build_selection(&lists);
+        assert_eq!(
+            view.set_selection,
+            [("b".into(), "Unchanged".into())].into()
+        );
+        let retry = Action::DeleteRunes(view.rune_selection.keys().copied().collect());
+        assert_eq!(retry.deletion_counts(), (0, 0));
+        assert_eq!(deletion_summary(&retry, &lists, &view.build_filter), None);
+    }
+
+    #[test]
+    fn saved_champion_is_visible_before_opening_the_picker_or_receiving_the_catalog() {
+        let options = [(22, "Ashe".to_owned())];
+        assert_eq!(champion_preview(22, false, true, &[]), "Champion #22");
+        assert_eq!(champion_preview(22, false, true, &options), "Ashe");
+        assert_eq!(
+            champion_preview(crate::champ_select::RANDOM_PICK, false, true, &[]),
+            "Random"
+        );
+        assert_eq!(champion_preview(0, false, true, &[]), "Select champion");
+        assert_eq!(champion_preview(0, true, true, &[]), "None");
+    }
 
     #[test]
     fn bot_selection_preserves_the_token_only_while_it_remains_supported() {
@@ -3890,6 +2616,7 @@ mod tests {
 
     #[test]
     fn idle_misc_draw_does_not_submit_a_foreground_job() {
+        let _guard = crate::graphics::TEST_CONTEXT.lock().unwrap();
         let mut context = imgui::Context::create();
         context.set_ini_filename(None);
         context.io_mut().display_size = [785., 522.];

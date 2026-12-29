@@ -1,3 +1,4 @@
+pub mod presentation;
 pub mod worker;
 
 use crate::lcu::{Lcu, Result};
@@ -128,9 +129,34 @@ pub struct Model {
     pub ranks: Vec<String>,
     pub restrictions: Vec<String>,
     pub mastery: Vec<(String, u64, u64, u64)>,
+    pub mastery_loaded: bool,
     pub detail: Option<(Match, Vec<Participant>)>,
     pub shared: Option<SharedMatches>,
     pub inspected: Option<(Person, Vec<String>)>,
+}
+
+impl Model {
+    pub fn identified(&self) -> bool {
+        self.connected && !self.player.puuid.trim().is_empty()
+    }
+
+    // A full snapshot can also carry Scout text. Never restore an older
+    // roster over an intervening visibility change just to show a result.
+    pub fn guard_scout_result(&mut self, current: &Self) {
+        if self.draft.scout_result.is_empty() {
+            return;
+        }
+        if !self.identified()
+            || self.generation != current.generation
+            || self.player.puuid != current.player.puuid
+        {
+            self.draft.forget_team();
+        } else if self.draft.lookup_roster().is_none()
+            || self.draft.lookup_roster() != current.draft.lookup_roster()
+        {
+            self.draft.clone_from(&current.draft);
+        }
+    }
 }
 
 pub enum Job {
@@ -145,8 +171,8 @@ pub enum Job {
     AddBot(crate::private_room::AddBot),
     Game(crate::game::Action),
     Draft(crate::champ_select::Action),
-    Scout,
-    MultiSearch(usize),
+    Scout(std::sync::Arc<crate::champ_select::Roster>),
+    MultiSearch(usize, std::sync::Arc<crate::champ_select::Roster>),
     History,
     People,
     Rank,
@@ -163,6 +189,15 @@ pub enum Social {
     Block,
 }
 impl Job {
+    pub fn allowed_for(&self, model: &Model) -> bool {
+        use crate::controls::Action;
+        model.identified()
+            || matches!(
+                self,
+                Self::Control(Action::LaunchLegacy | Action::Cleanup(_))
+            )
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Reports(_) => "Updating report review...",
@@ -177,8 +212,8 @@ impl Job {
             Self::Game(_) => "Waiting for lobby...",
             Self::Draft(crate::champ_select::Action::Dodge(_)) => "Dodging...",
             Self::Draft(_) => "Waiting for champ select...",
-            Self::Scout => "Reading teammate mastery...",
-            Self::MultiSearch(_) => "Preparing search...",
+            Self::Scout(_) => "Reading teammate mastery...",
+            Self::MultiSearch(..) => "Preparing search...",
             Self::History => "Loading match history...",
             Self::People => "Loading players...",
             Self::Rank => "Loading ranked stats...",
@@ -397,12 +432,16 @@ fn matches(v: &Value, names: &HashMap<u64, String>) -> Result<Vec<Match>> {
     let games = v["games"]["games"]
         .as_array()
         .ok_or("Invalid match history")?;
-    Ok(games
+    let mut seen = HashSet::new();
+    let rows: Vec<_> = games
         .iter()
         .take(20)
         .filter_map(|v| {
             let id = v["gameId"].as_u64()?;
             let p = list(&v["participants"]).first()?;
+            if id == 0 || !p.is_object() || !seen.insert(id) {
+                return None;
+            }
             let s = &p["stats"];
             let duration_seconds = number(&v["gameDuration"]);
             let date = v["gameCreation"]
@@ -430,7 +469,11 @@ fn matches(v: &Value, names: &HashMap<u64, String>) -> Result<Vec<Match>> {
                 assists: number(&s["assists"]),
             })
         })
-        .collect())
+        .collect();
+    if rows.is_empty() && !games.is_empty() {
+        return Err("Invalid match history".into());
+    }
+    Ok(rows)
 }
 fn champion(value: &Value, names: &HashMap<u64, String>) -> String {
     let id = number(value);
@@ -614,13 +657,48 @@ impl Service {
     }
     pub fn identify(&mut self, lcu: &mut Lcu) -> Result<()> {
         let g = self.model.generation;
-        self.model.player = person(&lcu.get(g, "/lol-summoner/v1/current-summoner")?);
+        let player = person(&lcu.get(g, "/lol-summoner/v1/current-summoner")?);
+        if self.model.player.puuid != player.puuid {
+            self.model.builds = Default::default();
+            self.model.controls = Default::default();
+            self.model.game = Default::default();
+            self.model.reports = Default::default();
+            self.model.draft = Default::default();
+            self.clear_history();
+            self.detail_ranks.clear();
+            self.model.ranks.clear();
+            self.model.mastery.clear();
+            self.model.mastery_loaded = false;
+            self.model.restrictions.clear();
+            self.model.people.clear();
+            self.clear_inspection();
+        }
+        self.model.player = player;
         Ok(())
+    }
+    fn clear_history(&mut self) {
+        self.model.matches.clear();
+        self.model.shared = None;
+        self.model.detail = None;
+        self.cache.clear();
     }
     fn details(&mut self, lcu: &mut Lcu, id: u64, include_ranks: bool) -> Result<&[Participant]> {
         let g = self.model.generation;
         if !self.cache.contains_key(&id) {
             let payload = lcu.get(g, &format!("/lol-match-history/v1/games/{id}"))?;
+            // Some responses omit gameId. An explicit contradiction must never
+            // be cached under the requested game, including via Shared.
+            if let Some(game) = payload.get("gameId")
+                && game.as_u64().or_else(|| game.as_str()?.parse().ok()) != Some(id)
+            {
+                return Err("Match details do not match the requested game".into());
+            }
+            if list(&payload["participants"])
+                .iter()
+                .any(|p| !p.is_object())
+            {
+                return Err("Invalid match participants".into());
+            }
             let mut rows = participants(&payload, &self.names)?;
             rows.sort_by_key(|p| p.team);
             self.cache.insert(
@@ -681,7 +759,7 @@ impl Service {
     pub fn refresh_draft(&mut self, lcu: &mut Lcu) -> Option<crate::champ_select::Panel> {
         let before = self.model.draft.champions.is_empty();
         self.load_champion_catalog(lcu);
-        let mut next = crate::champ_select::read(
+        let next = crate::champ_select::read(
             lcu,
             self.model.generation,
             |id| {
@@ -691,8 +769,19 @@ impl Service {
                     .unwrap_or_else(|| format!("#{id}"))
             },
             &mut self.teammate_names,
-        )
-        .ok()?;
+        );
+        let mut next = match next {
+            Ok(next) => next,
+            Err(_) => {
+                let mut redacted = self.model.draft.clone();
+                redacted.forget_team();
+                if redacted == self.model.draft {
+                    return None;
+                }
+                self.model.draft.clone_from(&redacted);
+                return Some(redacted);
+            }
+        };
         next.champions = self.model.draft.champions.clone();
         next.owned = self
             .model
@@ -701,6 +790,7 @@ impl Service {
             .clone()
             .or_else(|| crate::champ_select::owned_champions(lcu, self.model.generation).ok());
         let previous = &self.model.draft;
+        next.retain_scout_from(previous);
         if previous.game == next.game
             && previous.turn == next.turn
             && previous.timer_phase == next.timer_phase
@@ -728,6 +818,24 @@ impl Service {
     }
     pub fn run(&mut self, lcu: &mut Lcu, job: Job) -> Result<()> {
         let g = self.model.generation;
+        if matches!(
+            job,
+            Job::Draft(_)
+                | Job::Scout(_)
+                | Job::MultiSearch(..)
+                | Job::Game(_)
+                | Job::CreateRoom(_)
+                | Job::LoadBots
+                | Job::AddBot(_)
+        ) {
+            self.model.game.notice.clear();
+            self.model.draft.scout_result.clear();
+        }
+        if let Job::Scout(roster) | Job::MultiSearch(_, roster) = &job
+            && self.model.draft.lookup_roster() != Some(roster)
+        {
+            return Err("Draft or visible players changed. Review the team again.".into());
+        }
         match job {
             Job::Reports(action) => {
                 self.load_champions(lcu);
@@ -798,20 +906,20 @@ impl Service {
                         (
                             "/lol-lobby/v2/lobby/invitations",
                             json!([invite]),
-                            "Invite sent",
+                            "Invitation request acknowledged",
                         )
                     }
                     Social::Block if id > 0 => (
                         "/lol-chat/v1/blocked-players",
                         json!({"summonerId":id}),
-                        "Player blocked",
+                        "Block request acknowledged",
                     ),
                     Social::Friend => {
                         let (name, tag) = p.name.rsplit_once('#').ok_or("Riot ID unavailable")?;
                         (
                             "/lol-chat/v2/friend-requests",
                             json!({"gameName":name,"tagLine":tag}),
-                            "Friend request sent",
+                            "Friend request acknowledged",
                         )
                     }
                     _ => return Err("Summoner ID unavailable".into()),
@@ -820,7 +928,17 @@ impl Service {
                 self.model.inspected_notice = notice;
             }
             Job::Builds(action) => crate::builds::run(lcu, g, &mut self.model.builds, action)?,
-            Job::Control(action) => crate::controls::run(lcu, g, &mut self.model.controls, action)?,
+            Job::Control(action) => {
+                if let crate::controls::Action::ImportSettings(generation, player) = &action
+                    && (!self.model.connected
+                        || *generation != g
+                        || player.is_empty()
+                        || *player != self.model.player.puuid)
+                {
+                    return Err("Player changed. Review the backup again before importing.".into());
+                }
+                crate::controls::run(lcu, g, &mut self.model.controls, action)?;
+            }
             Job::Game(action) => crate::game::run(lcu, g, &mut self.model.game, action)?,
             Job::Draft(action) => {
                 if matches!(action, crate::champ_select::Action::Dodge(_)) {
@@ -835,15 +953,17 @@ impl Service {
                 )?;
                 self.refresh_draft(lcu);
             }
-            Job::Scout => {
+            Job::Scout(roster) => {
                 self.load_champions(lcu);
-                self.model.game.notice = crate::champ_select::scout(lcu, g, &self.names)?;
+                self.model.draft.scout_result =
+                    crate::champ_select::scout(lcu, g, &self.names, &roster)
+                        .inspect_err(|_| self.model.draft.forget_team())?;
             }
-            Job::MultiSearch(site) => {
-                self.model.game.notice = crate::champ_select::multi_search(lcu, g, site)?;
+            Job::MultiSearch(site, roster) => {
+                self.model.game.notice = crate::champ_select::multi_search(lcu, g, site, &roster)
+                    .inspect_err(|_| self.model.draft.forget_team())?;
             }
             Job::CreateRoom(_) | Job::LoadBots => {
-                self.model.game.notice.clear();
                 self.model.game.bots = Default::default();
                 let room = if let Job::CreateRoom(mode) = job {
                     Some(Room::create(lcu, g, mode, false)?)
@@ -866,7 +986,6 @@ impl Service {
                     })?;
             }
             Job::AddBot(choice) => {
-                self.model.game.notice.clear();
                 self.model.game.bots.submit(
                     g,
                     &self.names,
@@ -882,18 +1001,16 @@ impl Service {
                         lcu.request(g, method, path, body)
                     },
                 )?;
-                self.model.game.notice = "Bot added".into();
+                self.model.game.notice = "Add bot request acknowledged".into();
             }
             Job::History => {
-                self.model.matches.clear();
-                self.model.shared = None;
-                self.model.detail = None;
-                self.cache.clear();
+                self.clear_history();
                 self.load_champions(lcu);
                 self.model.matches = matches(&lcu.get(g, HISTORY)?, &self.names)?;
             }
             Job::People => {
                 self.model.people.clear();
+                self.model.shared = None;
                 let friends = friends(lcu, g);
                 let payload = lcu.get(g, "/lol-match-history/v1/recently-played-summoners")?;
                 let rows = if payload.is_array() {
@@ -918,6 +1035,7 @@ impl Service {
                 self.model.people = people;
             }
             Job::Rank => {
+                self.model.ranks.clear();
                 self.model.ranks = rank_lines(&lcu.get(g, RANKED)?)?;
             }
             Job::Restrictions => {
@@ -931,6 +1049,7 @@ impl Service {
             }
             Job::Mastery => {
                 self.model.mastery.clear();
+                self.model.mastery_loaded = false;
                 self.load_champions(lcu);
                 let v = lcu.get(g, MASTERY)?;
                 let rows = if v.is_array() {
@@ -953,6 +1072,7 @@ impl Service {
                     .collect();
                 rows.sort_by_key(|v| std::cmp::Reverse(v.2));
                 self.model.mastery = rows;
+                self.model.mastery_loaded = true;
             }
             Job::Detail(id) => {
                 let m = self
@@ -1068,6 +1188,60 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_backup_confirmation_is_rejected_before_reading_files_or_contacting_client() {
+        let mut lcu = Lcu::mocked([]);
+        let mut service = Service::default();
+        service.reset(3, true);
+        service.model.player.puuid = "current".into();
+        for (generation, player) in [(3, "other"), (2, "current"), (3, "")] {
+            let import = crate::controls::Action::ImportSettings(generation, player.into());
+            let err = service.run(&mut lcu, Job::Control(import)).unwrap_err();
+            assert!(err.starts_with("Player changed"));
+        }
+        lcu.assert_mock_complete();
+    }
+
+    #[test]
+    fn failed_rank_refresh_and_player_change_drop_only_obsolete_results() {
+        use crate::lcu::MockRequest;
+        use serde_json::json;
+        let mut lcu = Lcu::mocked([
+            MockRequest {
+                method: reqwest::Method::GET,
+                endpoint: RANKED,
+                body: None,
+                result: Err("Client request timed out".into()),
+            },
+            MockRequest {
+                method: reqwest::Method::GET,
+                endpoint: "/lol-summoner/v1/current-summoner",
+                body: None,
+                result: Ok(json!({"gameName":"New","puuid":"new"})),
+            },
+        ]);
+        let mut service = Service::default();
+        service.reset(1, true);
+        service.model = crate::fixture();
+        service.model.generation = 1;
+        service.model.ranks.push("Old rank".into());
+        service.model.mastery_loaded = true;
+        service.model.mastery.push(("Ashe".into(), 2, 3, 4));
+        service.model.restrictions.push("Old response".into());
+        service.model.inspected_id = 42;
+        service.model.inspected = Some((service.model.player.clone(), vec![]));
+        assert!(service.run(&mut lcu, Job::Rank).is_err());
+        assert!(service.model.ranks.is_empty());
+        assert!(!service.model.matches.is_empty() && service.model.mastery_loaded);
+        service.identify(&mut lcu).unwrap();
+        assert_eq!(service.model.player.puuid, "new");
+        assert!(service.model.matches.is_empty() && service.model.people.is_empty());
+        assert!(service.model.mastery.is_empty() && !service.model.mastery_loaded);
+        assert!(service.model.shared.is_none() && service.model.restrictions.is_empty());
+        assert!(service.model.inspected.is_none() && service.model.inspected_id == 0);
+        lcu.assert_mock_complete();
+    }
 
     #[test]
     fn unsuccessful_info_lookup_clears_the_previous_social_target() {

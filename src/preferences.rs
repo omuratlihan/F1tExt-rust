@@ -11,6 +11,9 @@ use std::{
 
 pub const DEFAULT_WINDOW: [u32; 2] = [785, 522];
 pub const MIN_WINDOW: [u32; 2] = [765, 500];
+// Recovery messages may appear in screenshots. Keep the location useful
+// without expanding the profile directory or exposing a temporary filename.
+const SETTINGS_LOCATION: &str = r"%APPDATA%\F1tExt\config.JSON";
 
 #[derive(Clone, Copy)]
 pub enum CloseAction {
@@ -32,10 +35,28 @@ enum Phase {
 pub struct SaveState {
     phase: Phase,
     due: Option<Instant>,
+    saved: bool,
     pub error: String,
 }
 
 impl SaveState {
+    pub fn label(&self) -> Option<&'static str> {
+        if !self.error.is_empty() {
+            Some("Check preferences")
+        } else if self.due.is_some() {
+            Some("Save pending")
+        } else if self.saved {
+            Some("Preferences saved")
+        } else {
+            None
+        }
+    }
+
+    pub fn record(&mut self, result: Result<(), String>) {
+        self.saved = result.is_ok();
+        self.error = result.err().unwrap_or_default();
+    }
+
     pub fn pending(&self) -> bool {
         matches!(self.phase, Phase::AwaitingDecision)
     }
@@ -59,7 +80,7 @@ impl SaveState {
             return false;
         }
         self.due = None;
-        self.error = save().err().unwrap_or_default();
+        self.record(save());
         true
     }
 
@@ -283,14 +304,15 @@ impl Preferences {
             .map_err(|error| format!("Could not create settings directory: {error}"))?;
         let tmp = path.with_extension(format!("rust-{}.tmp", std::process::id()));
         let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
-        let mut file = fs::File::create(&tmp)
-            .map_err(|error| format!("Could not write {}: {error}", tmp.display()))?;
+        let mut file = fs::File::create(&tmp).map_err(|error| {
+            format!("Could not write a temporary copy of {SETTINGS_LOCATION}. {error}")
+        })?;
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
-            .map_err(|error| format!("Could not save {}: {error}", tmp.display()))?;
+            .map_err(|error| format!("Could not save changes to {SETTINGS_LOCATION}. {error}"))?;
         drop(file);
         fs::rename(tmp, path)
-            .map_err(|error| format!("Could not replace {}: {error}", path.display()))
+            .map_err(|error| format!("Could not replace {SETTINGS_LOCATION}. {error}"))
     }
     pub fn set_locale(&mut self, locale: &str) {
         self.locale = locale.into();
@@ -439,8 +461,22 @@ impl Preferences {
         self.spawn(&install.join("LeagueClient.exe"), &install, &arg)
     }
 
+    // Keep an incomplete edit out of unrelated writes, including save on close.
+    pub fn set_install(&mut self, input: &str) -> Result<(), &'static str> {
+        let input = input.trim();
+        if !input.is_empty() && Self::league_folder(input).is_none() {
+            return Err("Path not saved. Select the folder containing LeagueClient.exe.");
+        }
+        self.install = input.into();
+        Ok(())
+    }
+
     pub fn install_path(&self) -> Option<PathBuf> {
-        let path = PathBuf::from(self.install.trim());
+        Self::league_folder(&self.install)
+    }
+
+    fn league_folder(input: &str) -> Option<PathBuf> {
+        let path = PathBuf::from(input.trim());
         (path.is_absolute() && path.join("LeagueClient.exe").is_file()).then_some(path)
     }
 }
@@ -450,9 +486,11 @@ fn read_config(path: &Path) -> Result<Value, String> {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(Value::is_object)
-            .ok_or_else(|| format!("Invalid settings in {}; file preserved", path.display())),
+            .ok_or_else(|| {
+                format!("Invalid settings in {SETTINGS_LOCATION}. The original file is unchanged.")
+            }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(error) => Err(format!("Could not read {}: {error}", path.display())),
+        Err(error) => Err(format!("Could not read {SETTINGS_LOCATION}. {error}")),
     }
 }
 
@@ -526,6 +564,31 @@ mod tests {
     }
 
     #[test]
+    fn recovery_messages_identify_the_settings_file_without_the_profile_path() {
+        let folder = ConfigFolder::new();
+        let path = folder.path();
+        let check = |message: String| {
+            assert!(!message.contains(&*folder.0.as_ref().to_string_lossy()));
+            assert!(message.contains(r"%APPDATA%\F1tExt\config.JSON"));
+        };
+        fs::write(&path, b"{broken").unwrap();
+        check(read_config(&path).unwrap_err());
+        check(Preferences::default().save_to(&path).unwrap_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+
+        fs::write(&path, b"{}").unwrap();
+        let tmp = path.with_extension(format!("rust-{}.tmp", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        let message = Preferences::default().save_to(&path).unwrap_err();
+        assert!(!message.contains(".tmp"));
+        check(message);
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        check(read_config(&path).unwrap_err());
+    }
+
+    #[test]
     fn capture_preference_round_trips_without_runtime_evidence() {
         use crate::capture::{Outcome, State};
         let folder = ConfigFolder::new();
@@ -560,6 +623,52 @@ mod tests {
         assert!(!capture.change(&mut prefs.stream_proof, true, Outcome::NoWindow));
         prefs.save_to(&path).unwrap();
         assert_eq!(read_config(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn save_indicator_follows_the_write_and_never_calls_a_pending_edit_saved() {
+        let mut saves = SaveState::default();
+        let now = Instant::now();
+        assert_eq!(saves.label(), None);
+        saves.record(Ok(()));
+        assert_eq!(saves.label(), Some("Preferences saved"));
+        saves.schedule(now);
+        assert!(!saves.autosave(now, || panic!("early save")));
+        assert_eq!(saves.label(), Some("Save pending"));
+        assert!(saves.autosave(now + Duration::from_millis(500), || Err("disk full".into())));
+        assert_eq!(saves.label(), Some("Check preferences"));
+        saves.record(Ok(()));
+        assert!(saves.error.is_empty());
+        assert_eq!(saves.label(), Some("Preferences saved"));
+    }
+
+    #[test]
+    fn invalid_folder_edits_do_not_replace_the_last_valid_value_on_close() {
+        let folder = ConfigFolder::new();
+        let config = folder.path();
+        let parent = config.parent().unwrap();
+        fs::write(
+            parent.join("LeagueClient.exe"),
+            b"synthetic file, never launched",
+        )
+        .unwrap();
+        let mut prefs = Preferences::default();
+        prefs.set_install(&parent.to_string_lossy()).unwrap();
+        assert_eq!(prefs.install_path().as_deref(), Some(parent));
+        assert!(prefs.set_install("incomplete edit").is_err());
+        let mut saves = SaveState::default();
+        saves.close(CloseAction::Request, || prefs.save_to(&config));
+        assert!(saves.exiting());
+        assert_eq!(
+            Preferences::load_from(&config)
+                .unwrap()
+                .install_path()
+                .as_deref(),
+            Some(parent)
+        );
+        prefs.set_install("   ").unwrap();
+        assert!(prefs.install.is_empty());
+        fs::remove_file(parent.join("LeagueClient.exe")).unwrap();
     }
 
     #[test]

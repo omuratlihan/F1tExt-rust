@@ -121,39 +121,41 @@ impl Check {
                 if self.answered {
                     *self = Self::default();
                 }
-                if let Some(receipt) = self.receipt {
-                    feedback.show("Auto accept", receipt);
-                } else if self.gate.tick(
-                    config.session_generation,
-                    true,
-                    turn.now,
-                    Duration::from_millis(config.delay_ms.clamp(0, 10000) as u64),
-                    delay,
-                ) {
-                    self.receipt =
-                        turn.write(Method::POST, "/lol-matchmaking/v1/ready-check/accept", None);
-                    if let Some(receipt) = self.receipt {
-                        feedback.show("Auto accept", receipt);
+                if self.receipt.is_none() {
+                    if self.gate.tick(
+                        config.session_generation,
+                        true,
+                        turn.now,
+                        Duration::from_millis(config.delay_ms.clamp(0, 10000) as u64),
+                        delay,
+                    ) {
+                        self.receipt = turn.write(
+                            Method::POST,
+                            "/lol-matchmaking/v1/ready-check/accept",
+                            None,
+                        );
+                    } else {
+                        feedback.show("Auto accept", Outcome::Waiting);
                     }
-                } else {
-                    feedback.show("Auto accept", Outcome::Waiting);
                 }
             }
             Some("Accepted" | "Declined") => {
                 self.answered = true;
-                if self.receipt.is_some() && response == Some("Accepted") {
-                    self.receipt = Some(Outcome::Confirmed);
-                    feedback.show("Auto accept", Outcome::Confirmed);
-                } else {
+                if response == Some("Declined") {
                     self.receipt = None;
                 }
             }
             _ => {
-                feedback.problem = Some("Ready check unavailable. Response could not be verified.");
-                if let Some(receipt) = self.receipt {
-                    feedback.show("Auto accept", receipt);
-                }
+                feedback.problem = Some("Latest ready-check update unavailable.");
             }
+        }
+        if let Some(receipt) = self.receipt {
+            // A manual acceptance has the same readback. Keep the original
+            // request result separate, including across missing samples.
+            if self.answered {
+                feedback.show("Ready check accepted", Outcome::Confirmed);
+            }
+            feedback.show("Auto accept", receipt);
         }
     }
 }
@@ -473,6 +475,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn acceptance_confirms_the_ready_check_without_rewriting_the_automatic_receipt() {
+        let config = Config {
+            enabled: true,
+            ..Default::default()
+        };
+        for initial in [
+            Outcome::Rejected(403),
+            Outcome::Unknown("timeout"),
+            Outcome::HttpUnknown(500),
+            Outcome::Acknowledged,
+        ] {
+            let mut check = Check::default();
+            let mut script = crate::automation_fixture::Script::with([initial]);
+            let now = Instant::now();
+            let mut publisher = Publisher::default();
+            for (step, response) in [Some("None"), Some("Accepted"), Some("Accepted"), None]
+                .into_iter()
+                .enumerate()
+            {
+                let mut feedback = Feedback::default();
+                check.observe(
+                    response,
+                    &config,
+                    || Duration::ZERO,
+                    &mut Turn::new(now + Duration::from_secs(step as u64), &mut script),
+                    &mut feedback,
+                );
+                assert_eq!(
+                    feedback.problem,
+                    response
+                        .is_none()
+                        .then_some("Latest ready-check update unavailable.")
+                );
+                assert_eq!(feedback.lines.len(), if step == 0 { 1 } else { 2 });
+                if step != 0 {
+                    assert_eq!(
+                        feedback.lines[0].text(&[]),
+                        "Ready check accepted - confirmed by client"
+                    );
+                }
+                let receipt = feedback.lines.last().unwrap();
+                assert_eq!(receipt.label, "Auto accept");
+                assert_eq!(receipt.outcome, initial);
+                assert_eq!(publisher.changed(1, feedback).is_some(), step != 2);
+                assert_eq!(script.writes.len(), 1);
+            }
+            assert_eq!(
+                script.effects,
+                usize::from(matches!(
+                    initial,
+                    Outcome::Acknowledged | Outcome::Unknown(_)
+                ))
+            );
+        }
+    }
+
+    #[test]
     fn late_identity_keeps_the_reconnecting_players_guard_and_releases_it_for_a_new_owner() {
         let mut previous = Settings::default();
         let mut owner = String::new();
@@ -551,6 +610,11 @@ mod tests {
             );
             if i == 1 {
                 assert!(matches!(feedback.lines[0].outcome, Outcome::NotSent(_)));
+                assert_eq!(script.writes.len(), 1);
+            } else if i == 2 {
+                assert_eq!(feedback.lines[0].label, "Ready check accepted");
+                assert_eq!(feedback.lines[0].outcome, Outcome::Confirmed);
+                assert!(matches!(feedback.lines[1].outcome, Outcome::NotSent(_)));
                 assert_eq!(script.writes.len(), 1);
             }
         }
