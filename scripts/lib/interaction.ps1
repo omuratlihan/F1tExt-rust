@@ -20,14 +20,25 @@ function Get-Trace {
     finally { $reader.Dispose() }
 }
 
+function Assert-FixtureBinding([IntPtr]$handle,[uint32]$thread,[uint32]$owner) {
+    if (!$handle -or $handle -ne $state.boundWindow) { throw 'BLOCKED fixture handle changed' }
+    if (!$thread -or $thread -ne $state.boundThread) { throw 'BLOCKED fixture thread changed' }
+    if ($owner -ne $proc.Id -or $proc.HasExited) { throw 'BLOCKED fixture process changed' }
+    if ($proc.SessionId -ne $lease.owner.session) { throw 'BLOCKED fixture session changed' }
+}
+
 function Get-FixtureThread {
     [uint32]$owner = 0
     $proc.Refresh()
     $thread = [FixtureWindow]::GetWindowThreadProcessId($hwnd,[ref]$owner)
-    if ($proc.HasExited -or !$thread -or $proc.Id -ne $owner -or ![FixtureWindow]::IsWindowVisible($hwnd) -or
-        $proc.MainWindowHandle -ne $hwnd -or $proc.MainWindowTitle -cne 'F1tExt R' -or
-        $proc.SessionId -ne $lease.owner.session) {
-        throw 'BLOCKED lost fixture visibility or ownership'
+    Assert-FixtureBinding $hwnd $thread $owner
+    # Process.MainWindowHandle searches for the first visible unowned
+    # window in Z order. A minimize can reorder it. Keep the original
+    # target and read its own root, class, title and visibility every time.
+    $errorCode=[FixtureWindow]::IdentityError($hwnd)
+    if ($errorCode) { throw "BLOCKED fixture $errorCode" }
+    if (![FixtureWindow]::IsIconic($hwnd) -and $proc.MainWindowHandle -ne $hwnd) {
+        throw 'BLOCKED unexpected main window while visible'
     }
     $thread
 }
@@ -193,7 +204,10 @@ function Set-WindowMinimized([bool]$min,[int]$cmd=6,[int]$restoreCycle=0) {
     }
     # Let activation and restore messages settle before freezing the next observation.
     Start-Sleep -Milliseconds 180
-    if ($min) { Complete-Transition '0x0' $true } else {
+    if ($min) {
+        Complete-Transition '0x0' $true
+        Write-Step "iconic cmd=$cmd boundThread=$($state.boundThread) enumeratedMainMatches=$($proc.MainWindowHandle -eq $hwnd)"
+    } else {
         if ($state.minimizeCommand -eq 6) { Wait-FixtureActivation $state.normal -Restore }
         Complete-Transition $state.normal
         $state.minimizeCommand=0
@@ -468,6 +482,10 @@ function Invoke-Fixture([string]$caseName,[string[]]$mode,[string]$contents,[scr
             if ($watch.Elapsed.TotalSeconds -gt 20) { throw 'BLOCKED owned visible fixture unavailable' }
             Start-Sleep -Milliseconds 30
         } while ($true)
+        [uint32]$initialOwner=0
+        $state.boundWindow=$hwnd
+        $state.boundThread=[FixtureWindow]::GetWindowThreadProcessId($hwnd,[ref]$initialOwner)
+        Assert-FixtureBinding $hwnd $state.boundThread $initialOwner
         $size=if ($windowTest) { '956x700' } elseif ($mode[0] -ceq '--bot-test') { '765x560' } else { '785x522' }
         Wait-FixtureActivation $size
         Confirm-FixtureWindow

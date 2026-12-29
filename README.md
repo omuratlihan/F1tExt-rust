@@ -4,7 +4,8 @@ Review recent matches, find shared games and manage the League of Legends
 client from one window. F1tExt runs on 64-bit Windows and uses Rust, Dear
 ImGui and FreeType. It supports Direct3D 11 and OpenGL.
 
-**Source candidate under review.** Version 1.0.0 identifies this source tree.
+**Version 1.0.0 identifies this source tree.** [PR #3](https://github.com/omuratlihan/F1tExt-rust/pull/3)
+records the tested revision, Windows results and remaining limitations.
 There is no 1.0.0 installer or public binary here. The [earlier release](https://github.com/omuratlihan/F1tExt-rust/releases)
 predates this interface. See [what changed](CHANGELOG.md) and
 [the engineering checks](docs/autonomous-program.md). Native interaction,
@@ -138,8 +139,17 @@ cargo build --release --locked --offline
 With the default Cargo output directory the last command prints
 `F1tExt 1.0.0` and exits before client discovery. Windows file properties
 and **Settings → About F1tExt** show the same version. To inspect the UI
-offline, use the verified fixture commands below. Opening the EXE directly
-can apply saved actions to a running client.
+offline, run the following command when your desktop is free. Opening the
+EXE without arguments can apply saved actions to a running client.
+
+```powershell
+& .\target\release\f1t-rust.exe --stats-test-history
+```
+
+Choose **Load last 20 matches**, then press **Enter** to deliver the simulated
+response. Repeat for a selected match. The scenario deliberately includes
+delayed replies, account changes and failures. Use `--stats-test-history-opengl`
+in place of `--stats-test-history` to check the OpenGL renderer.
 
 For an approved private installation, keep the supplied executable,
 licenses and notices together in a new user-writable folder. No service

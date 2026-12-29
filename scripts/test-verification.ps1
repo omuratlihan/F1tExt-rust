@@ -451,6 +451,18 @@ function Test-LaunchHandoff {
     Assert-FixtureForeground $false 0
     Confirm-Refusal 'normal minimize requires coordinator' { Assert-FixtureForeground $true 6 } 'BLOCKED unexpected foreground'
     Confirm-Refusal 'unsolicited minimization rejected' { Assert-FixtureForeground $true 0 } 'BLOCKED unexpected minimization'
+    $state=@{boundWindow=$hwnd;boundThread=[uint32]17}
+    $proc=@{Id=102;HasExited=$false;SessionId=12}
+    $lease=@{owner=@{session=12}}
+    Assert-FixtureBinding $hwnd 17 102
+    Confirm-Refusal 'fixture cannot follow another handle' { Assert-FixtureBinding 43 17 102 } 'BLOCKED fixture handle'
+    Confirm-Refusal 'fixture cannot follow a replaced thread' { Assert-FixtureBinding $hwnd 18 102 } 'BLOCKED fixture thread'
+    Confirm-Refusal 'fixture cannot follow another PID' { Assert-FixtureBinding $hwnd 17 104 } 'BLOCKED fixture process'
+    $proc.HasExited=$true
+    Confirm-Refusal 'exited window owner' { Assert-FixtureBinding $hwnd 17 102 } 'BLOCKED fixture process'
+    $proc.HasExited=$false
+    $proc.SessionId=13
+    Confirm-Refusal 'fixture changed Windows session' { Assert-FixtureBinding $hwnd 17 102 } 'BLOCKED fixture session'
 }
 
 function Test-OwnerHandoff($record) {

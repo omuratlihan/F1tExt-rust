@@ -107,6 +107,24 @@ public static class FixtureWindow {
   }
   [DllImport("user32.dll",SetLastError=true)] public static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  private static extern int GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder text, int size);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  private static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder text, int size);
+
+  // Query the bound window itself. Never return a potentially private caption.
+  public static string IdentityError(IntPtr hwnd) {
+    if (!IsWindowVisible(hwnd)) return "not visible";
+    if (GetAncestor(hwnd, 3) != hwnd) return "not an unowned root"; // GA_ROOTOWNER
+    var text = new System.Text.StringBuilder(128);
+    if (GetWindowTextW(hwnd, text, text.Capacity) <= 0 || text.ToString() != "F1tExt R")
+        return "caption changed";
+    text.Clear();
+    if (GetClassNameW(hwnd, text, text.Capacity) <= 0 || text.ToString() != "Window Class")
+        return "unexpected winit class";
+    return "";
+  }
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd,IntPtr dc,uint flags);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd,out RECT rect);
   [StructLayout(LayoutKind.Sequential)] public struct RECT {public int left,top,right,bottom;}

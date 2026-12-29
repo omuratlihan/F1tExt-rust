@@ -179,7 +179,11 @@ Refusal, a different foreground window, changed input or lost ownership
 stops the run. It never tries to recover lost focus during interaction.
 `SW_MINIMIZE` must return foreground to the coordinator. The separate
 `SW_SHOWMINNOACTIVE` timer and CPU cases must keep the same fixture in
-front while iconic. Both require an empty client area. Inspect
+front while iconic. Both require an empty client area. The driver binds
+the original HWND and thread and checks the root window, class, caption,
+PID, visibility and session directly. While minimized, it records the
+process's enumerated main window match for diagnosis only. It never
+retargets a message to another window. Inspect
 `actions.log` and `stdout.log` in the affected case on failure.
 
 Both projects should acquire `Global\AI-Desktop-Test-Coordinator` without
@@ -266,6 +270,8 @@ byte-for-byte rebuild claim follows from a pass.
 Desktop requires an unlocked interactive desktop with native 120 DPI, a primary
 work area fitting the reviewed coordinates, Windows fonts and both DX11 and OpenGL.
 Allow about ten minutes. Park the pointer away from the fixture at the far right.
+Park the pointer before entering the confirmation. A fixture moving under
+a stationary pointer can generate extra move events in the DPI trace.
 Avoid keyboard, mouse, remote-control, session and window changes. The suite uses
 posted Win32 messages to its own windows and isolated APPDATA, LOCALAPPDATA and
 temporary directories. It checks PID, title, visibility, observed focus/geometry,

@@ -1,10 +1,10 @@
 # F1tExt changes
 
-## 1.0.0 · Unreleased source candidate
+## 1.0.0 · Source version
 
-This version is for engineering review. The repository owner controls
-public distribution. Native Windows interaction and live compatibility
-are separate qualification steps.
+See [PR #3](https://github.com/omuratlihan/F1tExt-rust/pull/3) for engineering
+verification. The repository owner controls public distribution.
+Native fixture tests and live compatibility are separate qualification steps.
 
 ### Using the application
 
@@ -17,6 +17,8 @@ are separate qualification steps.
 - See which request failed during a settings import and when a fresh
   minimap reading is required. Retry failed saves, cancel closing or
   explicitly discard pending changes. Capture exclusion remains best effort.
+- Settings recovery messages use `%APPDATA%\F1tExt\config.JSON` so a
+  screenshot of the error does not expose the Windows profile directory.
 - Check the exact targets of build deletion and the scope of account
   actions. Observe ready-check acceptance separately from the request
   result. An uncertain write can still have taken effect.

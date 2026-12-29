@@ -7,7 +7,7 @@ function Read-TestSummary([string]$file) {
     [array]::Sort($names,[StringComparer]::Ordinal)
     $digest = Get-TextHash ($names -join '|')
     if ($suite.Count -ne 1 -or $names.Count -ne [int]$suite[0].Groups[1].Value -or
-        $digest -cne '918461B7D7C3CDB37574D73DDD45DCCB2EA6DF9E6B0D40E8CD5531823025E464') {
+        $digest -cne 'CC6E5BFC6B9DAA21843655E7ADF47FD69A305AABC0E357B1A6F678EA8B08F4CC') {
         throw "Missing or different test inventory $file"
     }
     [ordered]@{passed=$names.Count; nameDigest=$digest}

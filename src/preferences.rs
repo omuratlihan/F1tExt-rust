@@ -11,6 +11,9 @@ use std::{
 
 pub const DEFAULT_WINDOW: [u32; 2] = [785, 522];
 pub const MIN_WINDOW: [u32; 2] = [765, 500];
+// Recovery messages may appear in screenshots. Keep the location useful
+// without expanding the profile directory or exposing a temporary filename.
+const SETTINGS_LOCATION: &str = r"%APPDATA%\F1tExt\config.JSON";
 
 #[derive(Clone, Copy)]
 pub enum CloseAction {
@@ -301,14 +304,15 @@ impl Preferences {
             .map_err(|error| format!("Could not create settings directory: {error}"))?;
         let tmp = path.with_extension(format!("rust-{}.tmp", std::process::id()));
         let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
-        let mut file = fs::File::create(&tmp)
-            .map_err(|error| format!("Could not write {}: {error}", tmp.display()))?;
+        let mut file = fs::File::create(&tmp).map_err(|error| {
+            format!("Could not write a temporary copy of {SETTINGS_LOCATION}. {error}")
+        })?;
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
-            .map_err(|error| format!("Could not save {}: {error}", tmp.display()))?;
+            .map_err(|error| format!("Could not save changes to {SETTINGS_LOCATION}. {error}"))?;
         drop(file);
         fs::rename(tmp, path)
-            .map_err(|error| format!("Could not replace {}: {error}", path.display()))
+            .map_err(|error| format!("Could not replace {SETTINGS_LOCATION}. {error}"))
     }
     pub fn set_locale(&mut self, locale: &str) {
         self.locale = locale.into();
@@ -482,9 +486,11 @@ fn read_config(path: &Path) -> Result<Value, String> {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(Value::is_object)
-            .ok_or_else(|| format!("Invalid settings in {}; file preserved", path.display())),
+            .ok_or_else(|| {
+                format!("Invalid settings in {SETTINGS_LOCATION}. The original file is unchanged.")
+            }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(error) => Err(format!("Could not read {}: {error}", path.display())),
+        Err(error) => Err(format!("Could not read {SETTINGS_LOCATION}. {error}")),
     }
 }
 
@@ -555,6 +561,31 @@ mod tests {
         fn path(&self) -> PathBuf {
             self.0.join("F1tExt/config.JSON")
         }
+    }
+
+    #[test]
+    fn recovery_messages_identify_the_settings_file_without_the_profile_path() {
+        let folder = ConfigFolder::new();
+        let path = folder.path();
+        let check = |message: String| {
+            assert!(!message.contains(&*folder.0.as_ref().to_string_lossy()));
+            assert!(message.contains(r"%APPDATA%\F1tExt\config.JSON"));
+        };
+        fs::write(&path, b"{broken").unwrap();
+        check(read_config(&path).unwrap_err());
+        check(Preferences::default().save_to(&path).unwrap_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+
+        fs::write(&path, b"{}").unwrap();
+        let tmp = path.with_extension(format!("rust-{}.tmp", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        let message = Preferences::default().save_to(&path).unwrap_err();
+        assert!(!message.contains(".tmp"));
+        check(message);
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        check(read_config(&path).unwrap_err());
     }
 
     #[test]

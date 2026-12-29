@@ -41,8 +41,22 @@ show and deliberate restore permit an activation request. Historic traces
 also showed distinct foreground owners for the two minimize commands.
 The driver checks each separately. Fourteen additional offline controls
 cover these changes. The 179 controls include all 157 original checks.
-The application and its dependencies are unchanged. PR #3 records the
-final run and engineering status.
+On `6162073470511fc84d9a91fd5b17706e263ffb0c` the host passed Counter,
+guard, regression and pointer groups. The next case stopped at the
+identity check immediately after minimization. The combined diagnostic
+did not identify the failed predicate. The receipt covers 32 expected
+outcomes and one interrupted child. The driver now checks the pinned
+native window directly, records the minimized enumeration separately
+and rejects thread, handle, process or session replacement. Five more
+controls exercise those refusals.
+
+Review of the private recovery images also exposed the local profile
+path in preference errors. The new regression failed on the original
+message and then passed with the other 12 preference tests. The message
+uses the Windows environment variable in place of its expanded value.
+The file, save policy and recovery actions are unchanged. Keep earlier
+images private and qualify the changed binary separately. PR #3 records
+the final run and engineering status.
 
 ### First 1.0.0 source checkpoint · 2026-12-29
 
