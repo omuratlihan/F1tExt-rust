@@ -11,12 +11,29 @@ at `57a1d98503780daa51474c46947070552bfe58d2` remains on
 
 | Increment | Acceptance | State and owner |
 | --- | --- | --- |
-| A. Recovery and isolation | Baseline tests, protected fixtures and a shared lease | Implemented, native acceptance deferred |
+| A. Recovery and isolation | Baseline tests, protected fixtures and a shared lease | Implemented. See the native run record below |
 | B–D. Interface and reliability | Real views at minimum size, deterministic state tests and two read-only reviews | Implemented. [Before and after](ux/README.md) with synthetic data |
-| E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | Engineering tracks the [exact tested commit on draft PR #3](https://github.com/omuratlihan/F1tExt-rust/pull/3). Native Desktop deferred |
+| E–F. Qualification | Sealed Core, reserved Desktop, archive, independent extraction, reviewed PR | [PR #3](https://github.com/omuratlihan/F1tExt-rust/pull/3) tracks the tested commit and current outcomes |
 | Release | Verified private bundle, licensing, real-client policy and compatibility evidence | Owner and release reviewer, [hold public distribution](release-review.md) |
 
-### 1.0.0 engineering candidate · 2026-12-29
+### Windows startup verification · 2026-12-29
+
+The first reserved host run used `942362847c6a2aafb0a820eef1eede5fcd8afcf0`.
+Its [hosted Core](https://github.com/omuratlihan/F1tExt-rust/actions/runs/52488751212)
+and local Core passed. The independent foreground and input checks admitted
+the host at 120 DPI. Counter and its guard group passed. The Preferences
+fixture was visible but had no focus in its first three frames. The driver
+stopped before sending input to it. The foreground owner at that instant
+was not recorded. The interrupted run remains invalid for acceptance.
+
+The driver now distinguishes initial visibility from activation. It can
+wait briefly while the exact coordinator is still in front. Eight new
+offline checks cover the handoff, unexpected ownership, input changes and
+the deadline. This changes verification only. All 157 previous tooling
+controls remain in the suite. A fresh attended reservation is necessary
+for a complete run. See [the procedure](local-verification.md#attended-host-reservation).
+
+### First 1.0.0 source checkpoint · 2026-12-29
 
 Resumed the existing draft at `43f0f08a1375ba5a5289087ca3cb0fa1a65dfa9c`,
 tree `0f7bdf1e1e1ade2a0b96b9cfce01a3a3db1df253`. The existing 14 receipts
@@ -318,7 +335,7 @@ Checkpoint `5f1b9935de2552d358e3c66b605f1c4fdf9b3b26`, tree
 
 ### E. Verification and private staging
 
-Started from D. [The current source tip](https://github.com/omuratlihan/F1tExt-rust/commits/feat/f1text-imgui-ux/)
+Started from D. [The reviewed changes](https://github.com/omuratlihan/F1tExt-rust/pull/3/commits)
 and the PR identify the candidate. Record `git show -s --format="%H %T" HEAD`
 with the receipts after committing. Any subsequent change of HEAD requires
 a fresh verification decision. Exact results belong with the tested commit.
@@ -374,7 +391,7 @@ Code checkpoint `b6c312f191fb0314abbac3c4dd0bd5afee6d2609`, tree
 exited 0 with 215 passing, including the 172 baseline names. Strict Clippy,
 85 tooling controls, 95 hosted policy simulations and the pinned workflow
 validator exited 0. The last documentation commit records the reviewed
-preview images. Use the [feature head](https://github.com/omuratlihan/F1tExt-rust/commits/feat/f1text-imgui-ux/)
+preview images. Use the [review history](https://github.com/omuratlihan/F1tExt-rust/pull/3/commits)
 and the PR for the corresponding full-source receipts. Keep these
 development results separate from the final clean-source verification.
 

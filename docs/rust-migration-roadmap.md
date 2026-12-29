@@ -164,7 +164,7 @@ Carry the local verification requirement into every handoff.
 
 **[Phase 2C](phase2c-github-sync-preflight.md) synchronized the branch and completed activation planning.**
 The seven Phase 2B files were checkpointed on
-[`ci/f1text-core-draft`](https://github.com/omuratlihan/F1tExt-rust/tree/ci/f1text-core-draft) at
+[`ci/f1text-core-draft`](https://github.com/omuratlihan/F1tExt-rust/tree/2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4) at
 `2fb3d5e3ed0041ac082edbdf0bcccb63f945b2f4`. Earlier IDs in this roadmap
 describe the original local history. The email correction preserved each
 tree. The corresponding Phase 2A parent is now
